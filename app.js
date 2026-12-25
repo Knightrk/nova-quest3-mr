@@ -45,7 +45,7 @@ const PROP_DEFS = [
   { key: "holoOrb", label: "Holographic Orb", file: "./assets/holo_orb_mr.glb", pos: [-3.75, 0.263, 0.0], rotY: 0, deskGroup: false, cat: "decor" },
   { key: "planter", label: "Anti-Gravity Planter", file: "./assets/planter_mr.glb", pos: [-3.8, 0, -2.25], rotY: 0, deskGroup: false, cat: "decor" },
   { key: "fireplace", label: "Holographic Fireplace", file: "./assets/fireplace_mr.glb", pos: [-4.26, 0.0, -0.1], rotY: Math.PI / 2, deskGroup: false, cat: "decor" },
-  { key: "bed", label: "Levitating Bed", file: "./assets/bed_mr.glb", pos: [-3.25, 0, 1.35], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "bed", label: "Levitating Bed", file: "./assets/bed_mr.glb", pos: [-3.25, 0, 1.35], rotY: Math.PI, deskGroup: false, cat: "decor" }, // head/pillows toward the front wall
   { key: "wallArmL", label: "Wall Emitter Arm (Left)", file: "./assets/wall_emitter_arm_mr.glb", pos: [-4.02, 1.75, -3.3], rotY: Math.PI / 2, deskGroup: false, cat: "command" },
   // Right zone
   { key: "pedestal", label: "Core Pedestal", file: "./assets/companion_pedestal_mr.glb", pos: [2.55, 0, -2.55], rotY: -0.45, deskGroup: false, cat: "command" },
@@ -1108,6 +1108,17 @@ function updateOutsideCity(elapsed) {
   }
 }
 
+// Wall emitter arm holo beams (filled after props load)
+const wallBeamFx = [];
+function updateWallBeams() {
+  wallBeamFx.forEach((fx) => {
+    const def = PROP_DEFS.find((d) => d.key === fx.key);
+    const allowedByMode = state.sceneMode === "desk" ? def.deskGroup : true;
+    const armVisible = allowedByMode && state.propVisible[fx.key] && state.catVisible[def.cat] !== false;
+    fx.meshes.forEach((m) => { m.visible = !!state.roomWalls && armVisible; });
+  });
+}
+
 buildOutsideCity();
 
 // Room shell visibility: ON by default in desktop/phone preview, OFF automatically in Quest 3 passthrough.
@@ -1121,6 +1132,7 @@ function applyRoomWalls() {
   }
   hemiLight.intensity = state.roomWalls ? 0.55 : 0.75;
   keyLight.intensity = state.roomWalls ? 0.35 : 1.85;
+  updateWallBeams();
 }
 applyRoomWalls();
 
@@ -1619,6 +1631,42 @@ async function initAssets() {
     projectorFx.push(cone);
   }
 
+  // Wall Emitter Arms: subtle cyan holo projection beams + glowing emitter lens
+  {
+    const wallBeamMat = new THREE.MeshBasicMaterial({
+      color: 0x22e6ff, transparent: true, opacity: 0.10, side: THREE.DoubleSide,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const lensMat = new THREE.MeshBasicMaterial({
+      color: 0x8ff4ff, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const tipLocal = new THREE.Vector3(0.001, 0.128, 0.359); // emitter lens tip of wall_emitter_arm_mr
+    const wallBeams = [
+      { key: "wallArmR", target: [2.55, 1.35, -2.55], radius: 0.34 }, // -> Onyx Core
+      { key: "wallArmL", target: [-2.75, 0.95, -3.75], radius: 0.40 }, // -> Hollow Display Frame centre
+    ];
+    roomRoot.updateMatrixWorld(true);
+    for (const wb of wallBeams) {
+      const arm = propNodes[wb.key];
+      if (!arm) continue;
+      arm.updateMatrixWorld(true);
+      const from = arm.localToWorld(tipLocal.clone());
+      roomRoot.worldToLocal(from);
+      const to = new THREE.Vector3(...wb.target);
+      const dir = new THREE.Vector3().subVectors(to, from);
+      const len = dir.length();
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(wb.radius, len, 28, 1, true), wallBeamMat);
+      cone.position.copy(from).addScaledVector(dir, 0.5);
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir.clone().normalize());
+      cone.renderOrder = 2;
+      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.032, 16, 12), lensMat);
+      lens.position.copy(from);
+      roomRoot.add(cone);
+      roomRoot.add(lens);
+      wallBeamFx.push({ key: wb.key, meshes: [cone, lens], from: from.clone(), to: to.clone() });
+    }
+  }
+
   build2DHUD();
   applySceneMode();
   redrawCenterScreen();
@@ -1699,6 +1747,7 @@ function applySceneMode() {
   frameHoloMesh.visible = state.sceneMode !== "desk" && state.propVisible.holoFrame && state.catVisible.command !== false;
   projectorFx.forEach((fx) => { fx.visible = state.catVisible.projectors !== false; });
   coreEmitterRing.visible = state.sceneMode !== "desk" && state.propVisible.pedestal;
+  updateWallBeams();
 }
 
 const projectorFx = [];
@@ -1757,6 +1806,55 @@ function recenterRoom() {
     controls.update();
   }
 }
+
+function setTopBtnLabel(btn, label, tooltip) {
+  if (!btn) return;
+  const span = btn.querySelector(".btn-label");
+  if (span) span.textContent = label;
+  else btn.textContent = label;
+  if (tooltip) btn.dataset.tooltip = tooltip;
+}
+
+// ---------- Top-bar full-name tooltip (hover / focus / tap) ----------
+const topTooltip = document.getElementById("top-tooltip");
+let topTooltipTimer = null;
+let topTooltipOwner = null;
+function showTopTooltip(btn, autoHideMs = 0) {
+  if (!topTooltip || !btn) return;
+  topTooltipOwner = btn;
+  topTooltip.textContent = btn.dataset.tooltip || btn.getAttribute("aria-label") || "";
+  topTooltip.classList.add("show");
+  clearTimeout(topTooltipTimer);
+  if (autoHideMs > 0) topTooltipTimer = setTimeout(() => hideTopTooltip(), autoHideMs);
+}
+function hideTopTooltip(btn) {
+  if (!topTooltip) return;
+  if (btn && topTooltipOwner && btn !== topTooltipOwner) return;
+  clearTimeout(topTooltipTimer);
+  topTooltip.classList.remove("show");
+  topTooltipOwner = null;
+}
+function refreshTopTooltip(btn) {
+  if (topTooltipOwner === btn && topTooltip.classList.contains("show")) {
+    topTooltip.textContent = btn.dataset.tooltip || "";
+  }
+}
+document.querySelectorAll("#top-bar .top-btn").forEach((btn) => {
+  btn.addEventListener("mouseenter", () => showTopTooltip(btn));
+  btn.addEventListener("mouseleave", () => hideTopTooltip(btn));
+  btn.addEventListener("focus", () => { if (btn.matches(":focus-visible")) showTopTooltip(btn); });
+  btn.addEventListener("blur", () => hideTopTooltip(btn));
+  btn.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch" || e.pointerType === "pen") showTopTooltip(btn, 1800);
+  });
+  btn.addEventListener("click", () => {
+    // Refresh text after the click changed the state; keep visible briefly on touch devices.
+    setTimeout(() => {
+      if (window.matchMedia("(hover: none)").matches) showTopTooltip(btn, 1800);
+      else refreshTopTooltip(btn);
+    }, 0);
+  });
+});
 
 // ---------- 2D HUD Binding ----------
 function build2DHUD() {
@@ -1834,7 +1932,7 @@ function sync2DHUD() {
   const holoTop = document.getElementById("btn-holo-top");
   holoBtn.classList.toggle("active", state.hologramMode);
   holoTop.classList.toggle("active", state.hologramMode);
-  holoTop.textContent = state.hologramMode ? "Hologram: ON" : "Hologram: OFF";
+  setTopBtnLabel(holoTop, state.hologramMode ? "Hologram: ON" : "Hologram: OFF", state.hologramMode ? "Hologram Mode: ON" : "Hologram Mode: OFF");
 
   document.getElementById("btn-drone-orbit").classList.toggle("active", state.droneOrbit);
   document.getElementById("pill-anim").textContent = ANIM_LABELS[state.currentAnim] || state.currentAnim;
@@ -1847,7 +1945,7 @@ function sync2DHUD() {
   const rt = document.getElementById("btn-room-top");
   if (rt) {
     rt.classList.toggle("active", !!state.roomWalls);
-    rt.textContent = state.roomWalls ? "Room: ON" : "Room: OFF";
+    setTopBtnLabel(rt, state.roomWalls ? "Room: ON" : "Room: OFF", state.roomWalls ? "Room Walls: ON" : "Room Walls: OFF");
   }
 }
 
@@ -1941,7 +2039,7 @@ btnEnterXR.onclick = async () => {
       applyRoomWalls();
       sync2DHUD();
       redrawRightScreen();
-      btnEnterXR.textContent = "Enter Mixed Reality";
+      setTopBtnLabel(btnEnterXR, "Enter Mixed Reality", "Enter Mixed Reality");
       redrawCenterScreen();
       redrawLeftScreen(0);
     });
@@ -1954,7 +2052,7 @@ btnEnterXR.onclick = async () => {
     sync2DHUD();
     redrawRightScreen();
     await renderer.xr.setSession(session);
-    btnEnterXR.textContent = "Exit Mixed Reality";
+    setTopBtnLabel(btnEnterXR, "Exit Mixed Reality", "Exit Mixed Reality");
     redrawCenterScreen();
   } catch (err) {
     console.warn("XR session start failed:", err);
@@ -2044,6 +2142,407 @@ window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+
+// ---------- Room Music: procedural ambient synth + optional Space Radio ----------
+const music = {
+  playing: false,
+  mode: "synth", // "synth" | "radio"
+  volume: 0.55,
+  ctx: null,
+  master: null,
+  synthBus: null,
+  voices: [],
+  chordTimer: null,
+  chordIdx: 0,
+  radio: null,
+  fadeTimer: null,
+};
+const AMBIENT_CHORDS = [
+  [110.00, 164.81, 220.00, 261.63, 329.63], // A minor add9
+  [87.31, 130.81, 174.61, 220.00, 261.63],  // F major
+  [130.81, 196.00, 246.94, 329.63, 392.00], // C major
+  [98.00, 146.83, 196.00, 246.94, 293.66],  // G major
+];
+
+function ensureAudioCtx() {
+  if (music.ctx) return music.ctx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  const ctx = new AC();
+  const master = ctx.createGain();
+  master.gain.value = music.volume;
+  master.connect(ctx.destination);
+  music.ctx = ctx;
+  music.master = master;
+  return ctx;
+}
+
+function buildSynth() {
+  const ctx = music.ctx;
+  if (music.synthBus) return;
+  const bus = ctx.createGain();
+  bus.gain.value = 0;
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = 900;
+  filter.Q.value = 0.8;
+  // Slow filter sweep for movement
+  const lfo = ctx.createOscillator();
+  lfo.frequency.value = 0.045;
+  const lfoGain = ctx.createGain();
+  lfoGain.gain.value = 380;
+  lfo.connect(lfoGain).connect(filter.frequency);
+  lfo.start();
+  // Soft space echo
+  const delay = ctx.createDelay(2.0);
+  delay.delayTime.value = 0.62;
+  const fb = ctx.createGain();
+  fb.gain.value = 0.38;
+  const wet = ctx.createGain();
+  wet.gain.value = 0.35;
+  bus.connect(filter);
+  filter.connect(music.master);
+  filter.connect(delay);
+  delay.connect(fb).connect(delay);
+  delay.connect(wet).connect(music.master);
+  music.synthBus = bus;
+  music.synthFilter = filter;
+}
+
+function setChord(idx, glide = 6) {
+  const ctx = music.ctx;
+  const chord = AMBIENT_CHORDS[idx % AMBIENT_CHORDS.length];
+  const now = ctx.currentTime;
+  if (!music.voices.length) {
+    chord.forEach((f, i) => {
+      const g = ctx.createGain();
+      g.gain.value = i === 0 ? 0.16 : 0.09;
+      g.connect(music.synthBus);
+      const oscs = [-5, 5].map((cents) => {
+        const o = ctx.createOscillator();
+        o.type = i === 0 ? "sine" : "triangle";
+        o.frequency.value = f;
+        o.detune.value = cents;
+        o.connect(g);
+        o.start();
+        return o;
+      });
+      music.voices.push({ oscs, gain: g });
+    });
+    // Soft shimmer: high sine with slow tremolo
+    const sg = ctx.createGain();
+    sg.gain.value = 0.012;
+    const sh = ctx.createOscillator();
+    sh.type = "sine";
+    sh.frequency.value = chord[3] * 4;
+    const trem = ctx.createOscillator();
+    trem.frequency.value = 0.18;
+    const tremGain = ctx.createGain();
+    tremGain.gain.value = 0.008;
+    trem.connect(tremGain).connect(sg.gain);
+    sh.connect(sg).connect(music.synthBus);
+    sh.start();
+    trem.start();
+    music.shimmer = sh;
+  } else {
+    music.voices.forEach((v, i) => {
+      v.oscs.forEach((o) => o.frequency.setTargetAtTime(chord[i], now, glide / 3));
+    });
+    if (music.shimmer) music.shimmer.frequency.setTargetAtTime(chord[3] * 4, now, glide / 3);
+  }
+}
+
+function startSynth() {
+  const ctx = ensureAudioCtx();
+  if (!ctx) return;
+  buildSynth();
+  setChord(music.chordIdx);
+  const now = ctx.currentTime;
+  music.synthBus.gain.cancelScheduledValues(now);
+  music.synthBus.gain.setTargetAtTime(1.0, now, 1.2);
+  clearInterval(music.chordTimer);
+  music.chordTimer = setInterval(() => {
+    music.chordIdx = (music.chordIdx + 1) % AMBIENT_CHORDS.length;
+    if (music.playing && music.mode === "synth") setChord(music.chordIdx, 7);
+  }, 9000);
+}
+
+function stopSynth() {
+  if (!music.synthBus) return;
+  const now = music.ctx.currentTime;
+  music.synthBus.gain.cancelScheduledValues(now);
+  music.synthBus.gain.setTargetAtTime(0, now, 0.6);
+  clearInterval(music.chordTimer);
+}
+
+function ensureRadio() {
+  if (music.radio) return music.radio;
+  const a = new Audio();
+  a.preload = "none";
+  a.loop = false;
+  a.crossOrigin = null;
+  a.volume = music.volume;
+  a.addEventListener("error", () => {
+    if (music.mode === "radio" && music.playing) {
+      music.mode = "synth";
+      startSynth();
+      syncMusicUI();
+      showVoicePill("Space Radio unavailable right now. Playing Ambient Synth instead.", "", 3500);
+    }
+  });
+  music.radio = a;
+  return a;
+}
+
+function startRadio() {
+  const a = ensureRadio();
+  if (!a.src) a.src = "https://ice2.somafm.com/spacestation-128-mp3";
+  a.volume = music.volume;
+  const p = a.play();
+  if (p && p.catch) p.catch(() => {});
+}
+
+function stopRadio(clearSrc = false) {
+  if (!music.radio) return;
+  try { music.radio.pause(); } catch {}
+  if (clearSrc) {
+    music.radio.removeAttribute("src");
+    try { music.radio.load(); } catch {}
+  }
+}
+
+function setMusicPlaying(on) {
+  const want = !!on;
+  if (want) {
+    const ctx = ensureAudioCtx();
+    if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+    music.playing = true;
+    if (music.mode === "synth") { stopRadio(); startSynth(); }
+    else { stopSynth(); startRadio(); }
+  } else {
+    music.playing = false;
+    stopSynth();
+    stopRadio();
+  }
+  syncMusicUI();
+}
+
+function setMusicMode(mode) {
+  if (mode !== "synth" && mode !== "radio") return;
+  if (music.mode === mode) return;
+  music.mode = mode;
+  if (music.playing) {
+    if (mode === "synth") { stopRadio(true); startSynth(); }
+    else { stopSynth(); startRadio(); }
+  }
+  syncMusicUI();
+}
+
+function setMusicVolume(v) {
+  music.volume = Math.max(0, Math.min(1, v));
+  if (music.master && music.ctx) music.master.gain.setTargetAtTime(music.volume, music.ctx.currentTime, 0.05);
+  if (music.radio) music.radio.volume = music.volume;
+  const val = document.getElementById("music-volume-val");
+  if (val) val.textContent = Math.round(music.volume * 100) + "%";
+}
+
+function syncMusicUI() {
+  const top = document.getElementById("btn-music-top");
+  if (top) {
+    top.classList.toggle("playing", music.playing);
+    top.classList.toggle("active", music.playing);
+    top.dataset.tooltip = music.playing ? "Room Music: Playing" : "Room Music: Off";
+    refreshTopTooltip(top);
+  }
+  const play = document.getElementById("btn-music-play");
+  if (play) {
+    play.classList.toggle("active", music.playing);
+    play.textContent = music.playing ? "Pause Music" : "Play Music";
+  }
+  const sy = document.getElementById("btn-music-synth");
+  const ra = document.getElementById("btn-music-radio");
+  if (sy) sy.classList.toggle("active", music.mode === "synth");
+  if (ra) ra.classList.toggle("active", music.mode === "radio");
+}
+
+document.getElementById("btn-music-top").addEventListener("click", () => setMusicPlaying(!music.playing));
+document.getElementById("btn-music-play").addEventListener("click", () => setMusicPlaying(!music.playing));
+document.getElementById("btn-music-synth").addEventListener("click", () => setMusicMode("synth"));
+document.getElementById("btn-music-radio").addEventListener("click", () => setMusicMode("radio"));
+document.getElementById("music-volume").addEventListener("input", (e) => setMusicVolume(Number(e.target.value) / 100));
+syncMusicUI();
+
+// ---------- Talk to Nova: local voice commands (Web Speech API) ----------
+const voicePill = document.getElementById("voice-pill");
+let voicePillTimer = null;
+function showVoicePill(text, heard = "", ms = 3200, listening = false) {
+  if (!voicePill) return;
+  voicePill.innerHTML = "";
+  if (heard) {
+    const h = document.createElement("span");
+    h.className = "vp-heard";
+    h.textContent = "You: “" + heard + "”";
+    voicePill.appendChild(h);
+  }
+  const t = document.createElement("span");
+  t.textContent = text;
+  voicePill.appendChild(t);
+  voicePill.classList.toggle("listening", listening);
+  voicePill.classList.add("show");
+  clearTimeout(voicePillTimer);
+  if (ms > 0) voicePillTimer = setTimeout(() => voicePill.classList.remove("show"), ms);
+}
+
+function pickFemaleVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const prefs = [/heera/i, /neerja/i, /swara/i, /female/i, /samantha/i, /karen/i, /moira/i, /tessa/i, /zira/i, /google uk english female/i, /google हिन्दी/i];
+  for (const re of prefs) {
+    const v = voices.find((x) => re.test(x.name) && /^en|^hi/i.test(x.lang));
+    if (v) return v;
+  }
+  return voices.find((x) => /^en/i.test(x.lang)) || null;
+}
+
+let talkReturnTimer = null;
+function novaSay(text) {
+  if (!("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const v = pickFemaleVoice();
+    if (v) u.voice = v;
+    u.lang = v ? v.lang : "en-IN";
+    u.pitch = 1.15;
+    u.rate = 1.0;
+    u.volume = 1.0;
+    window.speechSynthesis.speak(u);
+  } catch {}
+}
+
+function novaReply(text, heard, animWhileTalking = true) {
+  showVoicePill("Nova: " + text, heard, 4200);
+  if (animWhileTalking && novaActions.has("TalkOpen") && state.currentAnim === "Idle") {
+    // keep current animation
+  }
+  novaSay(text);
+}
+
+function hasWord(t, words) {
+  return words.some((w) => new RegExp("(^|\\s)" + w + "(\\s|$)", "i").test(t));
+}
+
+function handleVoiceCommand(raw) {
+  const t = String(raw || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  const wantsOff = hasWord(t, ["off", "band", "stop", "rok", "roko", "close", "hide", "hatao", "pause"]);
+  const wantsOn = hasWord(t, ["on", "chalu", "chalao", "start", "play", "dikhao", "kholo", "lagao", "bajao"]);
+
+  if (hasWord(t, ["music", "song", "gaana", "gana", "sangeet", "radio"])) {
+    if (hasWord(t, ["radio"])) setMusicMode("radio");
+    else if (hasWord(t, ["synth", "ambient"])) setMusicMode("synth");
+    const turnOn = wantsOff ? false : true;
+    setMusicPlaying(turnOn);
+    novaReply(turnOn ? "Playing room music for you." : "Music paused.", raw, false);
+    return;
+  }
+  if (hasWord(t, ["hologram", "holo"])) {
+    const on = wantsOff ? false : wantsOn ? true : !state.hologramMode;
+    setHologramMode(on);
+    novaReply(on ? "Hologram mode on." : "Hologram mode off. Back to realistic.", raw);
+    playAnimation("TalkOpen");
+    scheduleIdleReturn();
+    return;
+  }
+  if (hasWord(t, ["room", "walls", "wall", "deewar", "kamra"])) {
+    const on = wantsOff ? false : wantsOn ? true : !state.roomWalls;
+    setRoomWalls(on);
+    novaReply(on ? "Room walls are on." : "Room walls are off.", raw);
+    playAnimation("TalkOpen");
+    scheduleIdleReturn();
+    return;
+  }
+  if (hasWord(t, ["hip", "hop", "hiphop"])) { playAnimation("HipHopDance"); novaReply("Hip hop dance, coming up!", raw, false); return; }
+  if (hasWord(t, ["boom"])) { playAnimation("BoomDance"); novaReply("Boom dance!", raw, false); return; }
+  if (hasWord(t, ["dance", "nach", "nacho", "naacho"])) { cycleDance(); novaReply("Let us dance!", raw, false); return; }
+  if (hasWord(t, ["wave", "hi", "hello", "namaste", "hey"])) { playAnimation("Wave"); novaReply("Hello! Namaste, I am Nova.", raw, false); scheduleIdleReturn(4500); return; }
+  if (hasWord(t, ["clap", "tali", "taali"])) { playAnimation("StandClap"); novaReply("Well done!", raw, false); scheduleIdleReturn(5000); return; }
+  if (hasWord(t, ["walk", "chal", "chalo"])) { playAnimation("Walk"); novaReply("Walking now.", raw, false); return; }
+  if (hasWord(t, ["talk", "speak", "baat", "bolo"])) { playAnimation("TalkOpen"); novaReply("Sure, I am listening. You can say wave, dance, hologram, room, or music.", raw, false); scheduleIdleReturn(7000); return; }
+  if (hasWord(t, ["idle", "stop", "ruko", "ruk"])) { playAnimation("Idle"); novaReply("Okay.", raw, false); return; }
+  novaReply("Sorry, I did not catch that. Try wave, dance, talk, walk, clap, hologram, room, or music.", raw);
+  playAnimation("TalkLeftHand");
+  scheduleIdleReturn(6000);
+}
+
+function scheduleIdleReturn(ms = 6000) {
+  clearTimeout(talkReturnTimer);
+  talkReturnTimer = setTimeout(() => { if (novaActions.has("Idle")) playAnimation("Idle"); }, ms);
+}
+
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognizer = null;
+let listening = false;
+
+function setListeningUI(on) {
+  listening = on;
+  ["btn-mic-top", "btn-mic-panel"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle(id === "btn-mic-top" ? "listening" : "active", on);
+  });
+  const panel = document.getElementById("btn-mic-panel");
+  if (panel) panel.textContent = on ? "Listening… (tap to stop)" : "Mic: Talk to Nova";
+}
+
+function startListening() {
+  if (!SpeechRec) {
+    showVoicePill("Voice commands are not supported in this browser. Please use Chrome, Edge, or the Quest 3 browser, or use the Controls panel.", "", 5000);
+    return;
+  }
+  if (listening) {
+    try { recognizer && recognizer.stop(); } catch {}
+    return;
+  }
+  recognizer = new SpeechRec();
+  recognizer.lang = "en-IN";
+  recognizer.interimResults = false;
+  recognizer.maxAlternatives = 1;
+  recognizer.continuous = false;
+  let gotResult = false;
+  recognizer.onstart = () => {
+    setListeningUI(true);
+    showVoicePill("Listening… say “Nova wave”, “dance”, “hologram on”, “play music”", "", 0, true);
+  };
+  recognizer.onresult = (e) => {
+    gotResult = true;
+    const said = e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript : "";
+    handleVoiceCommand(said);
+  };
+  recognizer.onerror = (e) => {
+    gotResult = true;
+    const code = e && e.error;
+    if (code === "not-allowed" || code === "service-not-allowed") showVoicePill("Microphone permission denied. Allow mic access to talk to Nova.", "", 4500);
+    else if (code === "no-speech") showVoicePill("I did not hear anything. Tap the mic and try again.", "", 3500);
+    else showVoicePill("Voice input error" + (code ? " (" + code + ")" : "") + ". Please try again.", "", 3500);
+  };
+  recognizer.onend = () => {
+    setListeningUI(false);
+    if (!gotResult) showVoicePill("Stopped listening.", "", 1500);
+  };
+  try {
+    recognizer.start();
+  } catch {
+    setListeningUI(false);
+    showVoicePill("Could not start the microphone. Please try again.", "", 3000);
+  }
+}
+
+document.getElementById("btn-mic-top").addEventListener("click", startListening);
+document.getElementById("btn-mic-panel").addEventListener("click", startListening);
+if (!SpeechRec) {
+  const hint = document.getElementById("voice-hint");
+  if (hint) hint.textContent = "Voice commands need Chrome, Edge, or the Quest 3 browser (Speech Recognition not available here).";
+}
+
 // Debug / verification handle
 window.__NOVA_MR__ = {
   state,
@@ -2054,6 +2553,11 @@ window.__NOVA_MR__ = {
   setDroneOrbit,
   recenterRoom,
   setRoomWalls,
+  music,
+  setMusicPlaying,
+  setMusicMode,
+  handleVoiceCommand,
+  wallBeamFx,
   virtualRoomGroup,
   outsideCity,
   roomRoot,

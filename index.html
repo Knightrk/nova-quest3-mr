@@ -240,6 +240,147 @@
     }
     #status-pill strong { color: var(--cyan); font-weight: 700; }
 
+
+    /* Top-bar icon buttons */
+    .top-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .top-btn .btn-ico {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 auto;
+      display: block;
+    }
+    .btn-xr .btn-ico { stroke: #02101d; }
+    .brand-mobile { display: none; }
+    .brand { white-space: nowrap; flex: 0 0 auto; }
+    .brand-title { white-space: nowrap; }
+    #btn-music-top.playing, #btn-mic-top.listening {
+      background: rgba(34, 230, 255, 0.28);
+      border-color: var(--cyan);
+      color: #ffffff;
+      box-shadow: 0 0 18px rgba(34, 230, 255, 0.55);
+    }
+    #btn-mic-top.listening { animation: micpulse 1.1s ease-in-out infinite; }
+    @keyframes micpulse {
+      0%, 100% { box-shadow: 0 0 8px rgba(34, 230, 255, 0.35); }
+      50% { box-shadow: 0 0 22px rgba(34, 230, 255, 0.85); }
+    }
+
+    /* Floating full-name tooltip under the top bar */
+    #top-tooltip {
+      position: fixed;
+      top: 64px;
+      left: 50%;
+      transform: translate(-50%, -6px);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+      background: rgba(7, 14, 26, 0.9);
+      border: 1px solid var(--cyan);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5), 0 0 14px rgba(34, 230, 255, 0.3);
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.16s ease, transform 0.16s ease;
+      z-index: 30;
+    }
+    #top-tooltip.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    /* Nova voice subtitle / status pill */
+    #voice-pill {
+      position: fixed;
+      left: 50%;
+      bottom: 64px;
+      transform: translate(-50%, 8px);
+      max-width: min(520px, calc(100vw - 28px));
+      padding: 10px 16px;
+      border-radius: 16px;
+      font-size: 13px;
+      line-height: 1.35;
+      text-align: center;
+      color: #ffffff;
+      background: rgba(7, 14, 26, 0.86);
+      border: 1px solid var(--border-glass);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      z-index: 30;
+    }
+    #voice-pill.show { opacity: 1; transform: translate(-50%, 0); }
+    #voice-pill .vp-heard { color: var(--muted); font-size: 11px; display: block; margin-bottom: 2px; }
+    #voice-pill.listening { border-color: var(--cyan); }
+
+    /* Room audio controls */
+    .audio-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .audio-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--cyan);
+      min-width: 0;
+    }
+    .audio-row .vol-val { min-width: 34px; text-align: right; color: var(--text); }
+    .voice-hint { font-size: 11px; color: var(--muted); line-height: 1.4; margin-top: 6px; }
+
+    @media (max-width: 768px) {
+      #top-bar {
+        top: max(8px, env(safe-area-inset-top));
+        left: 8px;
+        right: 8px;
+        gap: 6px;
+        flex-wrap: nowrap;
+      }
+      .brand {
+        padding: 0 10px;
+        height: 36px;
+        gap: 6px;
+        border-radius: 12px;
+      }
+      .brand-dot { width: 8px; height: 8px; }
+      .brand-desktop { display: none; }
+      .brand-mobile { display: inline; }
+      .brand-title { font-size: 12px; letter-spacing: 0.06em; }
+      .brand-sub { display: none; }
+      .top-actions {
+        gap: 5px;
+        flex-wrap: nowrap;
+        flex: 0 0 auto;
+      }
+      .top-actions .btn,
+      .top-actions .btn-xr {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        gap: 0;
+        border-radius: 10px;
+        flex: 0 0 36px;
+      }
+      .top-actions .btn-label { display: none; }
+      .top-btn .btn-ico { width: 18px; height: 18px; }
+      #top-tooltip { top: 54px; font-size: 12px; }
+      #hud-panel { width: calc(100vw - 28px); max-height: 50vh; }
+      #status-pill { display: none; }
+      #voice-pill { bottom: 18px; }
+    }
+
     @media (max-width: 640px) {
       #hud-panel { width: calc(100vw - 28px); max-height: 46vh; }
       #status-pill { display: none; }
@@ -268,17 +409,22 @@
     <div class="glass brand">
       <div class="brand-dot"></div>
       <div>
-        <div class="brand-title">NOVA · Quest 3 MR Room</div>
+        <div class="brand-title"><span class="brand-desktop">NOVA MR</span><span class="brand-mobile">NOVA</span></div>
         <div class="brand-sub" id="xr-support-label">Checking WebXR Passthrough...</div>
       </div>
     </div>
     <div class="top-actions">
-      <button class="btn" id="btn-toggle-hud">Controls</button>
-      <button class="btn active" id="btn-room-top">Room: ON</button>
-      <button class="btn" id="btn-holo-top">Hologram: OFF</button>
-      <button class="btn btn-xr" id="btn-enter-xr" disabled>Enter Mixed Reality</button>
+      <button class="btn top-btn" id="btn-toggle-hud" data-tooltip="Controls" aria-label="Controls"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span class="btn-label">Controls</span></button>
+      <button class="btn top-btn active" id="btn-room-top" data-tooltip="Room Walls: ON" aria-label="Room Walls"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 20V6l8-3 8 3v14"/><path d="M4 20h16"/><path d="M10 20v-6h4v6"/></svg><span class="btn-label">Room: ON</span></button>
+      <button class="btn top-btn" id="btn-holo-top" data-tooltip="Hologram Mode: OFF" aria-label="Hologram"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span class="btn-label">Hologram: OFF</span></button>
+      <button class="btn top-btn" id="btn-music-top" data-tooltip="Room Music: Off" aria-label="Room Music"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg><span class="btn-label">Music</span></button>
+      <button class="btn top-btn" id="btn-mic-top" data-tooltip="Talk to Nova" aria-label="Talk to Nova"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg><span class="btn-label">Talk to Nova</span></button>
+      <button class="btn btn-xr top-btn" id="btn-enter-xr" data-tooltip="Enter Mixed Reality" aria-label="Enter Mixed Reality" disabled><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 8h18v9a2 2 0 0 1-2 2h-3.5l-2-2.5h-3L8.5 19H5a2 2 0 0 1-2-2z"/><circle cx="8" cy="12.5" r="1.6"/><circle cx="16" cy="12.5" r="1.6"/></svg><span class="btn-label">Enter Mixed Reality</span></button>
     </div>
   </div>
+
+  <div id="top-tooltip" role="status" aria-live="polite"></div>
+  <div id="voice-pill" role="status" aria-live="polite"></div>
 
   <div class="glass" id="hud-panel">
     <div class="section-title">Nova B1 Animations (<span id="anim-count">0</span>)</div>
@@ -303,6 +449,24 @@
       <button class="chip" id="btn-floor-up">Floor +5cm</button>
       <button class="chip" id="btn-floor-down">Floor -5cm</button>
     </div>
+
+    <div class="section-title">Room Audio</div>
+    <div class="chip-row" id="audio-row">
+      <button class="chip" id="btn-music-play">Play Music</button>
+      <button class="chip active" id="btn-music-synth" data-music-mode="synth">Ambient Synth</button>
+      <button class="chip" id="btn-music-radio" data-music-mode="radio">Space Radio</button>
+    </div>
+    <div class="audio-row">
+      <span>Volume</span>
+      <input type="range" id="music-volume" min="0" max="100" value="55" aria-label="Music volume" />
+      <span class="vol-val" id="music-volume-val">55%</span>
+    </div>
+
+    <div class="section-title">Talk to Nova (Voice)</div>
+    <div class="chip-row">
+      <button class="chip" id="btn-mic-panel">Mic: Talk to Nova</button>
+    </div>
+    <div class="voice-hint" id="voice-hint">Try: "Nova wave", "Nova dance", "hip hop", "hologram on", "room off", "play music".</div>
 
     <div class="section-title">Room Props</div>
     <div class="chip-row" id="prop-toggles"></div>
