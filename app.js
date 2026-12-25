@@ -1,0 +1,2079 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
+
+// ---------- Configuration ----------
+const ANIM_LABELS = {
+  Idle: "Idle",
+  Wave: "Wave Greeting",
+  TalkOpen: "Talk (Hands Open)",
+  TalkPassionate: "Talk Passionately",
+  TalkLeftHand: "Talk (Left Hand)",
+  TalkRightHand: "Talk (Right Hand)",
+  Walk: "Walking",
+  HotWalk: "Hot Walk",
+  ThoughtfulWalk: "Thoughtful Walk",
+  StandClap: "Stand & Clap",
+  AllNightDance: "All Night Dance",
+  BoomDance: "Boom Dance",
+  HipHopDance: "Hip Hop Dance",
+  RhythmicDance: "Rhythmic Dance",
+};
+
+const DESK_TOP = 0.528; // measured top surface of console_desk_mr
+const PROP_DEFS = [
+  // Command zone (center)
+  { key: "consoleDesk", label: "Console Desk", file: "./assets/console_desk_mr.glb", pos: [0, 0, -1.12], rotY: 0, deskGroup: true, cat: "deskChair" },
+  { key: "floorPad", label: "Projection Pad", file: "./assets/floor_pad_mr.glb", pos: [0, 0, -2.52], rotY: 0, deskGroup: true, cat: "command" },
+  { key: "commanderChair", label: "Commander Chair", file: "./assets/commander_chair_mr.glb", pos: [0.1, 0, 0.12], rotY: Math.PI, deskGroup: true, cat: "deskChair" },
+  { key: "emitterBar", label: "Desk Holo Emitter Bar", file: "./assets/emitter_bar_mr.glb", pos: [0, DESK_TOP, -1.0], rotY: 0, deskGroup: true, cat: "deskChair" },
+  { key: "tablet", label: "Data Tablet", file: "./assets/tablet_mr.glb", pos: [-0.62, DESK_TOP, -0.98], rotY: 0.15, deskGroup: true, cat: "deskChair" },
+  { key: "deskLamp", label: "Sci-Fi Desk Lamp", file: "./assets/desk_lamp_mr.glb", pos: [0.78, DESK_TOP, -1.22], rotY: -0.4, deskGroup: true, cat: "deskChair" },
+  { key: "headphones", label: "Headphones", file: "./assets/headphones_mr.glb", pos: [-0.88, DESK_TOP, -1.2], rotY: 0.3, deskGroup: true, cat: "deskChair" },
+  { key: "photoFrame", label: "Holo Photo Frame", file: "./assets/photo_frame_mr.glb", pos: [0.62, DESK_TOP, -0.8], rotY: -0.1, deskGroup: true, cat: "deskChair" },
+  // Projectors
+  { key: "projectorL", label: "Holo Projector (Left)", file: "./assets/holo_projector_base_mr.glb", pos: [-1.05, 0, -3.3], rotY: 0, deskGroup: false, cat: "projectors" },
+  { key: "projectorR", label: "Holo Projector (Right)", file: "./assets/holo_projector_base_mr.glb", pos: [1.1, 0, -3.3], rotY: 0, deskGroup: false, cat: "projectors" },
+  { key: "deskProjector", label: "Desk Projector", file: "./assets/desk_projector_mr.glb", pos: [-0.3, DESK_TOP, -1.3], rotY: 0, deskGroup: true, cat: "projectors" },
+  { key: "puckDock", label: "Holo Puck Dock", file: "./assets/puck_dock_mr.glb", pos: [0.32, DESK_TOP, -1.32], rotY: 0, deskGroup: true, cat: "projectors" },
+  // Left zone
+  { key: "holoFrame", label: "Hollow Frame", file: "./assets/holo_frame_mr.glb", pos: [-2.75, 0, -3.75], rotY: 0.35, scale: 0.88, deskGroup: false, cat: "command" },
+  { key: "loungePod", label: "Lounge Pod", file: "./assets/lounge_pod_mr.glb", pos: [-2.35, 0, -0.85], rotY: 1.05, deskGroup: false, cat: "decor" },
+  { key: "sideTable", label: "Levitating Side Table", file: "./assets/side_table_mr.glb", pos: [-3.75, 0, 0.0], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "holoOrb", label: "Holographic Orb", file: "./assets/holo_orb_mr.glb", pos: [-3.75, 0.263, 0.0], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "planter", label: "Anti-Gravity Planter", file: "./assets/planter_mr.glb", pos: [-3.8, 0, -2.25], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "fireplace", label: "Holographic Fireplace", file: "./assets/fireplace_mr.glb", pos: [-4.26, 0.0, -0.1], rotY: Math.PI / 2, deskGroup: false, cat: "decor" },
+  { key: "bed", label: "Levitating Bed", file: "./assets/bed_mr.glb", pos: [-3.25, 0, 1.35], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "wallArmL", label: "Wall Emitter Arm (Left)", file: "./assets/wall_emitter_arm_mr.glb", pos: [-4.02, 1.75, -3.3], rotY: Math.PI / 2, deskGroup: false, cat: "command" },
+  // Right zone
+  { key: "pedestal", label: "Core Pedestal", file: "./assets/companion_pedestal_mr.glb", pos: [2.55, 0, -2.55], rotY: -0.45, deskGroup: false, cat: "command" },
+  { key: "onyxCore", label: "Onyx Core", file: "./assets/onyx_core_mr.glb", pos: [2.55, 1.32, -2.55], rotY: 0, deskGroup: false, floating: true, cat: "command" },
+  { key: "serverPillar", label: "Server Core Pillar", file: "./assets/server_pillar_mr.glb", pos: [3.7, 0, -3.85], rotY: -Math.PI / 2, deskGroup: false, cat: "command" },
+  { key: "aquarium", label: "Holographic Aquarium", file: "./assets/aquarium_mr.glb", pos: [3.95, 0, -1.25], rotY: -Math.PI / 2, deskGroup: false, cat: "decor" },
+  { key: "cryoCapsule", label: "Cryo Relaxation Capsule", file: "./assets/cryo_capsule_mr.glb", pos: [1.75, 0, 1.55], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "aiCorePod", label: "AI Core Pod", file: "./assets/ai_core_pod_mr.glb", pos: [3.8, 0, -0.32], rotY: 0, deskGroup: false, cat: "command" },
+  { key: "holoSculpture", label: "Holo Sculpture", file: "./assets/holo_sculpture_mr.glb", pos: [3.8, 0.55, -0.32], rotY: 0, deskGroup: false, cat: "decor" },
+  { key: "wardrobe", label: "Sci-Fi Wardrobe", file: "./assets/wardrobe_mr.glb", pos: [3.9, 0, 1.3], rotY: -Math.PI / 2, deskGroup: false, cat: "decor" },
+  { key: "wallArmR", label: "Wall Emitter Arm (Right)", file: "./assets/wall_emitter_arm_mr.glb", pos: [4.02, 1.75, -2.6], rotY: -Math.PI / 2, deskGroup: false, cat: "command" },
+  // Ceiling
+  { key: "ceilingLamp", label: "Star Map Ceiling Lamp", file: "./assets/ceiling_lamp_mr.glb", pos: [0, 3.02, -1.0], rotY: 0, deskGroup: false, cat: "decor" },
+];
+
+const PROP_CATEGORIES = [
+  { key: "deskChair", label: "Desk & Chair" },
+  { key: "projectors", label: "Projectors" },
+  { key: "command", label: "Command Props" },
+  { key: "decor", label: "Room Decor" },
+];
+
+// ---------- State ----------
+const state = {
+  xrSupported: false,
+  inXR: false,
+  hologramMode: false,
+  droneOrbit: false,
+  sceneMode: "full", // "full" | "desk" | "props"
+  scalePreset: "full", // "full" | "close" | "mini"
+  floorOffset: 0,
+  currentAnim: "Idle",
+  animNames: [],
+  fps: 60,
+  loadedAssets: [],
+  propVisible: Object.fromEntries(PROP_DEFS.map((p) => [p.key, true])),
+  catVisible: { deskChair: true, projectors: true, command: true, decor: true },
+};
+
+// ---------- Renderer & Scene ----------
+const container = document.getElementById("canvas-container");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType("local-floor");
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const studioBg = new THREE.Color(0x050b16);
+scene.background = studioBg;
+scene.fog = new THREE.FogExp2(0x050b16, 0.065);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environment = envTex;
+scene.environmentIntensity = 0.65;
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 260);
+camera.position.set(0.0, 1.56, 1.55);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.08, -1.65);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.maxPolarAngle = Math.PI * 0.62;
+controls.minDistance = 0.6;
+controls.maxDistance = 8.5;
+controls.update();
+
+// ---------- Lights ----------
+const hemiLight = new THREE.HemisphereLight(0xbbe6ff, 0x101a2e, 0.75);
+scene.add(hemiLight);
+
+const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.85);
+keyLight.position.set(2.4, 4.2, 2.6);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 0.5;
+keyLight.shadow.camera.far = 14;
+keyLight.shadow.camera.left = -4.5;
+keyLight.shadow.camera.right = 4.5;
+keyLight.shadow.camera.top = 4.5;
+keyLight.shadow.camera.bottom = -4.5;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x22e6ff, 1.15);
+rimLight.position.set(-2.5, 2.6, -3.5);
+scene.add(rimLight);
+
+const deskGlow = new THREE.PointLight(0x22e6ff, 1.1, 4.5, 1.6);
+deskGlow.position.set(0, 1.25, -1.15);
+scene.add(deskGlow);
+
+// ---------- Desktop Studio Backdrop (Hidden in Quest 3 Passthrough) ----------
+const studioGroup = new THREE.Group();
+scene.add(studioGroup);
+
+const floorGeo = new THREE.CircleGeometry(10, 64);
+const floorMat = new THREE.MeshStandardMaterial({
+  color: 0x07101f,
+  roughness: 0.42,
+  metalness: 0.35,
+});
+const studioFloor = new THREE.Mesh(floorGeo, floorMat);
+studioFloor.rotation.x = -Math.PI / 2;
+studioFloor.receiveShadow = true;
+studioGroup.add(studioFloor);
+
+const gridHelper = new THREE.GridHelper(12, 24, 0x178ca8, 0x0d2740);
+gridHelper.position.y = 0.002;
+gridHelper.material.transparent = true;
+gridHelper.material.opacity = 0.42;
+studioGroup.add(gridHelper);
+
+// Subtle glowing floor ring under Nova's projection pad
+const ringGeo = new THREE.RingGeometry(0.68, 0.72, 64);
+const ringMat = new THREE.MeshBasicMaterial({
+  color: 0x22e6ff,
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.45,
+});
+const padRing = new THREE.Mesh(ringGeo, ringMat);
+padRing.rotation.x = -Math.PI / 2;
+padRing.position.set(0, 0.004, -2.52);
+
+// ---------- Room Root (Moves/Scales cleanly in MR) ----------
+const roomRoot = new THREE.Group();
+scene.add(roomRoot);
+roomRoot.add(padRing);
+
+// Pedestal core emitter ring
+const coreEmitterRing = new THREE.Mesh(
+  new THREE.TorusGeometry(0.24, 0.008, 12, 48),
+  new THREE.MeshBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.7 })
+);
+coreEmitterRing.rotation.x = Math.PI / 2;
+coreEmitterRing.position.set(2.55, 0.94, -2.55);
+roomRoot.add(coreEmitterRing);
+
+// ---------- Enclosed Futuristic Personal Room Shell (virtualRoomGroup) ----------
+// Interior: 7.4 m wide (X) x 6.8 m deep (Z) x 3.2 m tall. Centered at z = -1.55.
+const ROOM = { halfW: 4.4, zBack: -5.6, zFront: 2.4, h: 3.3, t: 0.12 };
+const virtualRoomGroup = new THREE.Group();
+virtualRoomGroup.name = "virtualRoomGroup";
+roomRoot.add(virtualRoomGroup);
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  return [c, c.getContext("2d")];
+}
+
+function makeFloorTextures() {
+  const S = 1024;
+  const [c, ctx] = makeCanvas(S, S);
+  const [rc, rctx] = makeCanvas(S, S);
+  const [bc, bctx] = makeCanvas(S, S);
+  const rnd = mulberry32(7);
+  ctx.fillStyle = "#2a2d33"; ctx.fillRect(0, 0, S, S);
+  rctx.fillStyle = "rgb(150,150,150)"; rctx.fillRect(0, 0, S, S);
+  bctx.fillStyle = "#8080ff"; bctx.fillRect(0, 0, S, S);
+  const tile = S / 4; // 4x4 tiles per texture repeat
+  for (let ty = 0; ty < 4; ty++) {
+    for (let tx = 0; tx < 4; tx++) {
+      const x = tx * tile, y = ty * tile;
+      const warm = rnd();
+      const base = 40 + Math.floor(rnd() * 14);
+      ctx.fillStyle = `rgb(${base + Math.floor(warm * 8)}, ${base + 2}, ${base + 6 - Math.floor(warm * 4)})`;
+      ctx.fillRect(x, y, tile, tile);
+      // subtle wood-hybrid grain streaks
+      for (let i = 0; i < 26; i++) {
+        const gy = y + rnd() * tile;
+        ctx.strokeStyle = `rgba(${rnd() > 0.5 ? 255 : 0},${rnd() > 0.5 ? 230 : 0},${rnd() > 0.5 ? 200 : 0},${0.025 + rnd() * 0.03})`;
+        ctx.lineWidth = 0.6 + rnd() * 1.4;
+        ctx.beginPath();
+        ctx.moveTo(x, gy);
+        ctx.bezierCurveTo(x + tile * 0.33, gy + (rnd() - 0.5) * 6, x + tile * 0.66, gy + (rnd() - 0.5) * 6, x + tile, gy + (rnd() - 0.5) * 3);
+        ctx.stroke();
+      }
+      // slate speckle
+      for (let i = 0; i < 420; i++) {
+        const v = rnd();
+        ctx.fillStyle = v > 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.07)";
+        ctx.fillRect(x + rnd() * tile, y + rnd() * tile, 1 + rnd() * 2, 1 + rnd() * 2);
+      }
+      const rough = 140 + Math.floor(rnd() * 40);
+      rctx.fillStyle = `rgb(${rough},${rough},${rough})`;
+      rctx.fillRect(x, y, tile, tile);
+      for (let i = 0; i < 300; i++) {
+        const v = rough + Math.floor((rnd() - 0.5) * 50);
+        rctx.fillStyle = `rgb(${v},${v},${v})`;
+        rctx.fillRect(x + rnd() * tile, y + rnd() * tile, 2 + rnd() * 5, 2 + rnd() * 5);
+      }
+    }
+  }
+  // tile seams
+  for (let i = 0; i <= 4; i++) {
+    const p = i * tile;
+    ctx.fillStyle = "rgba(6,7,9,0.85)";
+    ctx.fillRect(p - 2, 0, 4, S); ctx.fillRect(0, p - 2, S, 4);
+    rctx.fillStyle = "rgb(210,210,210)";
+    rctx.fillRect(p - 2, 0, 4, S); rctx.fillRect(0, p - 2, S, 4);
+    bctx.fillStyle = "#8080c8";
+    bctx.fillRect(p - 3, 0, 3, S); bctx.fillRect(0, p - 3, S, 3);
+    bctx.fillStyle = "#8080ff";
+    bctx.fillRect(p + 1, 0, 3, S); bctx.fillRect(0, p + 1, S, 3);
+  }
+  const mk = (cv, srgb) => {
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3.1, 2.85);
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  return { map: mk(c, true), rough: mk(rc, false), normal: mk(bc, false) };
+}
+
+function makeWallTextures() {
+  const S = 1024;
+  const [c, ctx] = makeCanvas(S, S);
+  const [rc, rctx] = makeCanvas(S, S);
+  const rnd = mulberry32(21);
+  ctx.fillStyle = "#34383f"; ctx.fillRect(0, 0, S, S);
+  rctx.fillStyle = "rgb(120,120,120)"; rctx.fillRect(0, 0, S, S);
+  // brushed horizontal micro streaks
+  for (let i = 0; i < 2600; i++) {
+    const y = rnd() * S, x = rnd() * S, len = 20 + rnd() * 160;
+    const light = rnd() > 0.5;
+    ctx.strokeStyle = light ? `rgba(255,255,255,${0.015 + rnd() * 0.03})` : `rgba(0,0,0,${0.03 + rnd() * 0.05})`;
+    ctx.lineWidth = 0.5 + rnd();
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len, y + (rnd() - 0.5) * 0.8); ctx.stroke();
+  }
+  for (let i = 0; i < 1800; i++) {
+    const v = 110 + Math.floor(rnd() * 40);
+    rctx.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    rctx.fillRect(rnd() * S, rnd() * S, 8 + rnd() * 40, 1);
+  }
+  // large architectural panel joints
+  const panel = S / 2;
+  for (let i = 0; i <= 2; i++) {
+    ctx.fillStyle = "rgba(8,9,11,0.8)";
+    ctx.fillRect(i * panel - 2, 0, 4, S);
+    ctx.fillRect(0, i * panel - 2, S, 4);
+    rctx.fillStyle = "rgb(190,190,190)";
+    rctx.fillRect(i * panel - 2, 0, 4, S);
+    rctx.fillRect(0, i * panel - 2, S, 4);
+  }
+  const mk = (cv, srgb) => {
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  return { map: mk(c, true), rough: mk(rc, false) };
+}
+
+const floorTex = makeFloorTextures();
+const wallTex = makeWallTextures();
+
+const roomFloorMat = new THREE.MeshStandardMaterial({
+  map: floorTex.map, roughnessMap: floorTex.rough, normalMap: floorTex.normal,
+  normalScale: new THREE.Vector2(0.55, 0.55), roughness: 0.62, metalness: 0.12, envMapIntensity: 0.55,
+});
+const wallMat = new THREE.MeshStandardMaterial({
+  map: wallTex.map, roughnessMap: wallTex.rough, color: 0xb9bec8,
+  roughness: 0.58, metalness: 0.42, envMapIntensity: 0.6, side: THREE.DoubleSide,
+});
+const slatMat = new THREE.MeshStandardMaterial({ color: 0x1d2026, roughness: 0.5, metalness: 0.5 });
+const trimMat = new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.38, metalness: 0.7 });
+const ceilingMat = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.72, metalness: 0.15, side: THREE.DoubleSide });
+const beamMat = new THREE.MeshStandardMaterial({ color: 0x1a1d23, roughness: 0.5, metalness: 0.45 });
+const cyanLedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x22e6ff).multiplyScalar(1.6) });
+const amberLedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb46b).multiplyScalar(1.5) });
+const warmWhiteLedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe2bf).multiplyScalar(1.45) });
+const ceilPanelMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff1de).multiplyScalar(1.35) });
+
+function addBox(parent, w, h, d, mat, x, y, z, { cast = false, receive = true } = {}) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  m.castShadow = cast;
+  m.receiveShadow = receive;
+  parent.add(m);
+  return m;
+}
+
+{
+  const { halfW, zBack, zFront, h, t } = ROOM;
+  const depth = zFront - zBack; // 6.8
+  const zMid = (zFront + zBack) / 2; // -1.55
+  const width = halfW * 2; // 7.4
+
+  // Floor (top surface exactly at y = 0)
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), roomFloorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, 0, zMid);
+  floor.receiveShadow = true;
+  virtualRoomGroup.add(floor);
+
+  // Ceiling
+  addBox(virtualRoomGroup, width + t * 2, t, depth + t * 2, ceilingMat, 0, h + t / 2, zMid);
+
+  // Side walls + front wall (behind camera)
+  addBox(virtualRoomGroup, t, h, depth + t * 2, wallMat, -halfW - t / 2, h / 2, zMid);
+  addBox(virtualRoomGroup, t, h, depth + t * 2, wallMat, halfW + t / 2, h / 2, zMid);
+  addBox(virtualRoomGroup, width + t * 2, h, t, wallMat, 0, h / 2, zFront + t / 2);
+
+  // Back wall with panoramic window opening (x -2.9..2.9, y 0.32..2.95)
+  const win = { x0: -2.9, x1: 2.9, y0: 0.32, y1: 2.95 };
+  addBox(virtualRoomGroup, halfW + win.x0 + t, h, t, wallMat, (-halfW - t + win.x0) / 2, h / 2, zBack - t / 2);
+  addBox(virtualRoomGroup, halfW - win.x1 + t, h, t, wallMat, (halfW + t + win.x1) / 2, h / 2, zBack - t / 2);
+  addBox(virtualRoomGroup, win.x1 - win.x0, win.y0, t, wallMat, 0, win.y0 / 2, zBack - t / 2);
+  addBox(virtualRoomGroup, win.x1 - win.x0, h - win.y1, t, wallMat, 0, (h + win.y1) / 2, zBack - t / 2);
+
+  // Window frame + mullions + sill
+  const fw = 0.07;
+  addBox(virtualRoomGroup, win.x1 - win.x0 + fw * 2, fw, 0.1, trimMat, 0, win.y1 + fw / 2, zBack + 0.02);
+  addBox(virtualRoomGroup, win.x1 - win.x0 + fw * 2, fw, 0.1, trimMat, 0, win.y0 - fw / 2, zBack + 0.02);
+  addBox(virtualRoomGroup, fw, win.y1 - win.y0 + fw * 2, 0.1, trimMat, win.x0 - fw / 2, (win.y0 + win.y1) / 2, zBack + 0.02);
+  addBox(virtualRoomGroup, fw, win.y1 - win.y0 + fw * 2, 0.1, trimMat, win.x1 + fw / 2, (win.y0 + win.y1) / 2, zBack + 0.02);
+  for (const mx of [-1.45, 0, 1.45]) {
+    addBox(virtualRoomGroup, 0.045, win.y1 - win.y0, 0.07, trimMat, mx, (win.y0 + win.y1) / 2, zBack + 0.015);
+  }
+  addBox(virtualRoomGroup, win.x1 - win.x0 + 0.3, 0.05, 0.26, trimMat, 0, win.y0 - 0.06, zBack + 0.12);
+  // warm amber LED under the window sill
+  addBox(virtualRoomGroup, win.x1 - win.x0 + 0.2, 0.018, 0.02, amberLedMat, 0, win.y0 - 0.1, zBack + 0.2, { receive: false });
+
+  // Glass pane
+  const glass = new THREE.Mesh(
+    new THREE.PlaneGeometry(win.x1 - win.x0, win.y1 - win.y0),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xbfe8ff, transparent: true, opacity: 0.07, roughness: 0.04, metalness: 0,
+      envMapIntensity: 0.35, side: THREE.DoubleSide, depthWrite: false,
+    })
+  );
+  glass.position.set(0, (win.y0 + win.y1) / 2, zBack - 0.01);
+  virtualRoomGroup.add(glass);
+
+  // Live animated 3D futuristic city outside the glass (built by buildOutsideCity below)
+
+  // Vertical ribbed acoustic slat strips on walls
+  const slatStrip = (axis, fixed, start, end, y0, y1) => {
+    const len = end - start;
+    const count = Math.max(2, Math.floor(len / 0.11));
+    for (let i = 0; i < count; i++) {
+      const p = start + (i + 0.5) * (len / count);
+      if (axis === "z") addBox(virtualRoomGroup, 0.035, y1 - y0, 0.05, slatMat, fixed, (y0 + y1) / 2, p);
+      else addBox(virtualRoomGroup, 0.05, y1 - y0, 0.035, slatMat, p, (y0 + y1) / 2, fixed);
+    }
+  };
+  // side walls: two slat zones each
+  slatStrip("z", -halfW + 0.02, zBack + 0.35, zBack + 1.9, 0.18, h - 0.22);
+  slatStrip("z", -halfW + 0.02, zFront - 2.2, zFront - 0.35, 0.18, h - 0.22);
+  slatStrip("z", halfW - 0.02, zBack + 0.35, zBack + 1.9, 0.18, h - 0.22);
+  slatStrip("z", halfW - 0.02, zFront - 2.2, zFront - 0.35, 0.18, h - 0.22);
+  // front wall slats
+  slatStrip("x", zFront - 0.02, -3.2, -1.2, 0.18, h - 0.22);
+  slatStrip("x", zFront - 0.02, 1.2, 3.2, 0.18, h - 0.22);
+  // back wall side piers slats
+  slatStrip("x", zBack + 0.02, -halfW + 0.12, win.x0 - 0.14, 0.18, h - 0.22);
+  slatStrip("x", zBack + 0.02, win.x1 + 0.14, halfW - 0.12, 0.18, h - 0.22);
+
+  // Recessed glowing baseboard LED strips where walls meet floor
+  const bb = 0.035, bby = 0.045;
+  addBox(virtualRoomGroup, 0.02, bb, depth - 0.1, cyanLedMat, -halfW + 0.012, bby, zMid, { receive: false });
+  addBox(virtualRoomGroup, 0.02, bb, depth - 0.1, cyanLedMat, halfW - 0.012, bby, zMid, { receive: false });
+  addBox(virtualRoomGroup, width - 0.1, bb, 0.02, warmWhiteLedMat, 0, bby, zFront - 0.012, { receive: false });
+  addBox(virtualRoomGroup, win.x0 + halfW - 0.05, bb, 0.02, warmWhiteLedMat, (-halfW + win.x0) / 2, bby, zBack + 0.012, { receive: false });
+  addBox(virtualRoomGroup, halfW - win.x1 - 0.05, bb, 0.02, warmWhiteLedMat, (halfW + win.x1) / 2, bby, zBack + 0.012, { receive: false });
+  // baseboard trim above LEDs
+  addBox(virtualRoomGroup, 0.025, 0.07, depth, trimMat, -halfW + 0.012, 0.1, zMid);
+  addBox(virtualRoomGroup, 0.025, 0.07, depth, trimMat, halfW - 0.012, 0.1, zMid);
+  addBox(virtualRoomGroup, width, 0.07, 0.025, trimMat, 0, 0.1, zFront - 0.012);
+
+  // Architectural LED light coves along wall reveals (mid-height warm amber + upper cyan)
+  const coveY1 = 1.55, coveY2 = 2.78;
+  for (const sx of [-1, 1]) {
+    const x = sx * (halfW - 0.015);
+    addBox(virtualRoomGroup, 0.03, 0.1, depth - 0.2, trimMat, x, coveY1, zMid);
+    addBox(virtualRoomGroup, 0.018, 0.025, depth - 0.3, amberLedMat, sx * (halfW - 0.04), coveY1 - 0.035, zMid, { receive: false });
+    addBox(virtualRoomGroup, 0.03, 0.08, depth - 0.2, trimMat, x, coveY2, zMid);
+    addBox(virtualRoomGroup, 0.018, 0.022, depth - 0.3, cyanLedMat, sx * (halfW - 0.04), coveY2 - 0.03, zMid, { receive: false });
+  }
+  addBox(virtualRoomGroup, width - 0.2, 0.1, 0.03, trimMat, 0, coveY1, zFront - 0.015);
+  addBox(virtualRoomGroup, width - 0.3, 0.025, 0.018, amberLedMat, 0, coveY1 - 0.035, zFront - 0.04, { receive: false });
+
+  // Coffered ceiling: beams grid + recessed soft light panels + perimeter cove
+  const beamDrop = 0.14;
+  const nx = 4, nz = 4;
+  for (let i = 0; i <= nx; i++) {
+    const x = -halfW + (width * i) / nx;
+    addBox(virtualRoomGroup, 0.16, beamDrop, depth, beamMat, THREE.MathUtils.clamp(x, -halfW + 0.08, halfW - 0.08), h - beamDrop / 2, zMid);
+  }
+  for (let j = 0; j <= nz; j++) {
+    const z = zBack + (depth * j) / nz;
+    addBox(virtualRoomGroup, width, beamDrop, 0.16, beamMat, 0, h - beamDrop / 2, THREE.MathUtils.clamp(z, zBack + 0.08, zFront - 0.08));
+  }
+  const cw = width / nx, cd = depth / nz;
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      const x = -halfW + (i + 0.5) * cw;
+      const z = zBack + (j + 0.5) * cd;
+      // recessed panel frame
+      addBox(virtualRoomGroup, cw * 0.62, 0.02, cd * 0.5, trimMat, x, h - 0.012, z, { receive: false });
+      addBox(virtualRoomGroup, cw * 0.54, 0.012, cd * 0.42, ceilPanelMat, x, h - 0.026, z, { receive: false });
+    }
+  }
+  // perimeter ceiling cove (warm amber on sides, cyan near window)
+  const cy = h - beamDrop - 0.05;
+  addBox(virtualRoomGroup, 0.03, 0.03, depth - 0.3, amberLedMat, -halfW + 0.2, cy, zMid, { receive: false });
+  addBox(virtualRoomGroup, 0.03, 0.03, depth - 0.3, amberLedMat, halfW - 0.2, cy, zMid, { receive: false });
+  addBox(virtualRoomGroup, width - 0.3, 0.03, 0.03, warmWhiteLedMat, 0, cy, zFront - 0.2, { receive: false });
+  addBox(virtualRoomGroup, width - 0.3, 0.03, 0.03, cyanLedMat, 0, cy, zBack + 0.2, { receive: false });
+
+  // Interior lighting (kept inside the shell; the outside key light is blocked by the ceiling)
+  const roomLights = new THREE.Group();
+  roomLights.name = "roomLights";
+  virtualRoomGroup.add(roomLights);
+  const ceilLightA = new THREE.PointLight(0xffe6cc, 9, 9, 1.5);
+  ceilLightA.position.set(-1.4, h - 0.35, -0.6);
+  const ceilLightB = new THREE.PointLight(0xffe6cc, 9, 9, 1.5);
+  ceilLightB.position.set(1.4, h - 0.35, -2.6);
+  const ceilLightC = new THREE.PointLight(0xfff0dc, 7, 9, 1.5);
+  ceilLightC.position.set(0, h - 0.35, 0.9);
+  const winLight = new THREE.PointLight(0x9fc4ff, 3.5, 7, 1.6);
+  winLight.position.set(0, 1.9, zBack + 0.6);
+  const amberL = new THREE.PointLight(0xffb46b, 2.2, 5, 1.6);
+  amberL.position.set(-halfW + 0.4, 1.5, zMid);
+  const amberR = new THREE.PointLight(0xffb46b, 2.2, 5, 1.6);
+  amberR.position.set(halfW - 0.4, 1.5, zMid);
+  const novaSpot = new THREE.SpotLight(0xfff2e4, 14, 7, 0.62, 0.55, 1.4);
+  novaSpot.position.set(0, h - 0.2, -1.7);
+  novaSpot.target.position.set(0, 0, -2.5);
+  novaSpot.castShadow = true;
+  novaSpot.shadow.mapSize.set(1024, 1024);
+  novaSpot.shadow.bias = -0.0006;
+  roomLights.add(ceilLightA, ceilLightB, ceilLightC, winLight, amberL, amberR, novaSpot, novaSpot.target);
+}
+
+
+// ---------- Live 3D Futuristic City outside the panoramic window ----------
+// Procedural only (canvas textures + instanced boxes): no GLB, no extra downloads.
+// Lives inside virtualRoomGroup, so Room: OFF and Quest 3 passthrough hide it with the walls.
+const outsideCity = new THREE.Group();
+outsideCity.name = "outsideCity";
+const cityAnim = { time: { value: 0 }, billboards: [], beacons: null, traffic: [] };
+
+function makeGlowTexture(inner, outer) {
+  const S = 128;
+  const [c, ctx] = makeCanvas(S, S);
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0, inner);
+  g.addColorStop(0.35, outer);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeCitySkyTexture() {
+  const W = 8, H = 512;
+  const [c, ctx] = makeCanvas(W, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0.0, "#030612");
+  g.addColorStop(0.42, "#0b1838");
+  g.addColorStop(0.50, "#1b2a4a");
+  g.addColorStop(0.535, "#2c3a66");
+  g.addColorStop(0.575, "#1d2a52");
+  g.addColorStop(0.70, "#0c1430");
+  g.addColorStop(1.0, "#050814");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeHorizonGlowTexture() {
+  const W = 512, H = 128;
+  const [c, ctx] = makeCanvas(W, H);
+  ctx.clearRect(0, 0, W, H);
+  const blobs = [
+    [0.18, "rgba(34,180,255,0.55)"], [0.42, "rgba(168,85,247,0.42)"],
+    [0.62, "rgba(255,150,80,0.34)"], [0.84, "rgba(56,189,248,0.5)"],
+  ];
+  for (const [cx, col] of blobs) {
+    const g = ctx.createRadialGradient(cx * W, H * 0.62, 2, cx * W, H * 0.62, W * 0.2);
+    g.addColorStop(0, col);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+  const v = ctx.createLinearGradient(0, 0, 0, H);
+  v.addColorStop(0, "rgba(0,0,0,1)");
+  v.addColorStop(0.25, "rgba(0,0,0,0)");
+  v.addColorStop(0.85, "rgba(0,0,0,0)");
+  v.addColorStop(1, "rgba(0,0,0,1)");
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.fillStyle = v;
+  ctx.fillRect(0, 0, W, H);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeCityFloorTexture() {
+  const S = 1024;
+  const [c, ctx] = makeCanvas(S, S);
+  const rnd = mulberry32(404);
+  ctx.fillStyle = "#04060e";
+  ctx.fillRect(0, 0, S, S);
+  // urban haze
+  for (let i = 0; i < 40; i++) {
+    const x = rnd() * S, y = rnd() * S, r = 60 + rnd() * 160;
+    const col = rnd() > 0.55 ? "34,200,255" : rnd() > 0.5 ? "255,160,80" : "150,90,255";
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${col},${0.10 + rnd() * 0.12})`);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // street grid light lines
+  const step = 64;
+  for (let i = 0; i <= S; i += step) {
+    const warm = rnd() > 0.5;
+    ctx.strokeStyle = warm ? "rgba(255,176,96,0.55)" : "rgba(60,210,255,0.5)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, S); ctx.stroke();
+    ctx.strokeStyle = rnd() > 0.5 ? "rgba(255,176,96,0.45)" : "rgba(60,210,255,0.45)";
+    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(S, i); ctx.stroke();
+  }
+  // block lights
+  for (let i = 0; i < 900; i++) {
+    ctx.fillStyle = rnd() > 0.5 ? "rgba(255,214,150,0.7)" : "rgba(140,230,255,0.6)";
+    ctx.fillRect(rnd() * S, rnd() * S, 1.5 + rnd() * 2.5, 1.5 + rnd() * 2.5);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(3, 2);
+  t.anisotropy = 4;
+  return t;
+}
+
+function makeBillboardTexture(kind) {
+  const W = 256, H = 512;
+  const [c, ctx] = makeCanvas(W, H);
+  ctx.clearRect(0, 0, W, H);
+  const palettes = {
+    cyan: ["#22e6ff", "#0a6cff"],
+    magenta: ["#e879f9", "#a855f7"],
+    amber: ["#ffc46b", "#ff7a3c"],
+    blue: ["#7dd3fc", "#38bdf8"],
+  };
+  const [a, b] = palettes[kind] || palettes.cyan;
+  ctx.fillStyle = "rgba(4,10,28,0.55)";
+  ctx.fillRect(8, 8, W - 16, H - 16);
+  ctx.strokeStyle = a;
+  ctx.lineWidth = 6;
+  ctx.shadowColor = a;
+  ctx.shadowBlur = 18;
+  ctx.strokeRect(12, 12, W - 24, H - 24);
+  ctx.shadowBlur = 0;
+  // scan lines
+  ctx.fillStyle = "rgba(255,255,255,0.05)";
+  for (let y = 16; y < H - 16; y += 8) ctx.fillRect(16, y, W - 32, 2);
+  const rnd = mulberry32(kind.length * 77 + kind.charCodeAt(0));
+  if (kind === "cyan" || kind === "blue") {
+    // holographic ring emblem
+    ctx.strokeStyle = a;
+    ctx.lineWidth = 8;
+    ctx.shadowColor = a; ctx.shadowBlur = 16;
+    ctx.beginPath(); ctx.arc(W / 2, 170, 62, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(W / 2, 170, 42, 0.4, Math.PI * 1.6); ctx.stroke();
+    ctx.fillStyle = b;
+    ctx.beginPath(); ctx.arc(W / 2, 170, 16, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0;
+  } else if (kind === "magenta") {
+    // stylised skyline glyph
+    ctx.fillStyle = a;
+    ctx.shadowColor = a; ctx.shadowBlur = 14;
+    for (let i = 0; i < 7; i++) {
+      const bh = 40 + rnd() * 120;
+      ctx.fillRect(36 + i * 27, 250 - bh, 18, bh);
+    }
+    ctx.shadowBlur = 0;
+  } else {
+    ctx.strokeStyle = a;
+    ctx.lineWidth = 7;
+    ctx.shadowColor = a; ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.moveTo(W / 2, 90); ctx.lineTo(W / 2 + 62, 180); ctx.lineTo(W / 2, 270); ctx.lineTo(W / 2 - 62, 180);
+    ctx.closePath(); ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+  // abstract glyph bars (no readable brand text)
+  for (let i = 0; i < 5; i++) {
+    ctx.fillStyle = i % 2 ? b : a;
+    ctx.globalAlpha = 0.9;
+    const w = 60 + rnd() * 130;
+    ctx.fillRect((W - w) / 2, 320 + i * 30, w, 12);
+  }
+  ctx.globalAlpha = 1;
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeCityBuildingMaterial() {
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vCityLocal;
+        varying vec3 vCityNormal;
+        varying vec3 vCityScale;
+        varying float vCityId;
+        attribute vec3 aCityScale;`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        vCityLocal = position;
+        vCityNormal = normal;
+        vCityScale = aCityScale;
+        vCityId = 0.0;
+        #ifdef USE_INSTANCING
+          vCityId = float(gl_InstanceID);
+        #endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+        varying vec3 vCityLocal;
+        varying vec3 vCityNormal;
+        varying vec3 vCityScale;
+        varying float vCityId;
+        float cityHash(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }`)
+      .replace("#include <opaque_fragment>", `
+        {
+          vec3 an = abs(vCityNormal);
+          vec3 facade = vec3(0.018, 0.026, 0.052);
+          vec3 col = facade;
+          if (an.y > 0.5) {
+            col = vec3(0.035, 0.045, 0.075);
+          } else {
+            float u = (an.x > an.z) ? vCityLocal.z * vCityScale.z : vCityLocal.x * vCityScale.x;
+            float v = vCityLocal.y * vCityScale.y;
+            float faceId = (an.x > an.z) ? (vCityNormal.x > 0.0 ? 1.0 : 2.0) : (vCityNormal.z > 0.0 ? 3.0 : 4.0);
+            vec2 cell = vec2(0.46, 0.62);
+            vec2 grid = vec2(u, v) / cell;
+            vec2 id = floor(grid);
+            vec2 f = fract(grid);
+            float inWin = step(0.22, f.x) * step(f.x, 0.78) * step(0.26, f.y) * step(f.y, 0.72);
+            float seed = vCityId * 17.13 + faceId * 3.71;
+            float h1 = cityHash(id + seed);
+            float h2 = cityHash(id * 1.37 + seed + 9.2);
+            // darker lower floors sink into street haze, brighter upper floors
+            float litChance = 0.30 + 0.22 * smoothstep(-14.0, 6.0, v);
+            float lit = step(1.0 - litChance, h1) * inWin;
+            vec3 warm = vec3(1.0, 0.78, 0.46);
+            vec3 gold = vec3(1.0, 0.62, 0.28);
+            vec3 cool = vec3(0.45, 0.88, 1.0);
+            vec3 white = vec3(0.92, 0.95, 1.0);
+            vec3 wc = h2 < 0.42 ? warm : (h2 < 0.62 ? gold : (h2 < 0.86 ? cool : white));
+            float bright = 0.75 + 0.55 * cityHash(id + seed + 4.4);
+            // subtle vertical glass reflection bands on the facade
+            float band = 0.5 + 0.5 * sin(u * 1.7 + seed);
+            col = facade * (0.8 + 0.5 * band) + vec3(0.0, 0.01, 0.025) * band;
+            col = mix(col, wc * bright, lit);
+            // occasional fully lit floor band
+            float floorLit = step(0.965, cityHash(vec2(id.y, seed)));
+            col = mix(col, wc * 0.55, floorLit * inWin * (1.0 - lit));
+          }
+          float dist = 1.0 / max(gl_FragCoord.w, 0.0001);
+          float haze = smoothstep(26.0, 70.0, dist) * 0.55;
+          col = mix(col, vec3(0.07, 0.10, 0.20), haze);
+          outgoingLight = col;
+        }
+        #include <opaque_fragment>`);
+  };
+  mat.customProgramCacheKey = () => "cityBuildingWindows";
+  return mat;
+}
+
+function buildOutsideCity() {
+  const rnd = mulberry32(2026);
+  const zBack = ROOM.zBack;
+
+  // Sky dome: twilight zenith to urban horizon glow
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(120, 40, 24),
+    new THREE.MeshBasicMaterial({ map: makeCitySkyTexture(), side: THREE.BackSide, fog: false, depthWrite: false })
+  );
+  sky.position.set(0, 0, zBack - 4);
+  sky.renderOrder = -10;
+  outsideCity.add(sky);
+
+  // Horizon glow band behind the distant towers
+  const horizon = new THREE.Mesh(
+    new THREE.CylinderGeometry(112, 112, 26, 48, 1, true, Math.PI - 1.3, 2.6),
+    new THREE.MeshBasicMaterial({
+      map: makeHorizonGlowTexture(), side: THREE.BackSide, transparent: true, opacity: 0.85,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+    })
+  );
+  horizon.position.set(0, -1.5, zBack - 4);
+  horizon.renderOrder = -9;
+  outsideCity.add(horizon);
+
+  // Twinkling starfield high in the sky
+  {
+    const N = 900;
+    const pos = new Float32Array(N * 3);
+    const phase = new Float32Array(N);
+    const size = new Float32Array(N);
+    let n = 0;
+    while (n < N) {
+      const az = (rnd() - 0.5) * 2.4; // around -Z
+      const el = 0.06 + rnd() * 0.9;
+      if (rnd() < el * 0.35) continue; // fewer stars near horizon haze
+      const r = 104;
+      const x = Math.sin(az) * Math.cos(el) * r;
+      const y = Math.sin(el) * r;
+      const z = -Math.cos(az) * Math.cos(el) * r;
+      pos[n * 3] = x; pos[n * 3 + 1] = y; pos[n * 3 + 2] = z + zBack - 4;
+      phase[n] = rnd() * 6.283;
+      size[n] = 1.8 + rnd() * 2.8;
+      n++;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setAttribute("aPhase", new THREE.BufferAttribute(phase, 1));
+    g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
+    const m = new THREE.ShaderMaterial({
+      uniforms: { uTime: cityAnim.time },
+      transparent: true, depthWrite: false, fog: false,
+      vertexShader: `attribute float aPhase; attribute float aSize; uniform float uTime; varying float vTw;
+        void main() {
+          vTw = 0.45 + 0.55 * (0.5 + 0.5 * sin(uTime * (0.8 + fract(aPhase) * 1.8) + aPhase));
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = aSize;
+        }`,
+      fragmentShader: `varying float vTw;
+        void main() {
+          vec2 d = gl_PointCoord - 0.5;
+          float a = smoothstep(0.5, 0.05, length(d)) * vTw;
+          gl_FragColor = vec4(vec3(0.9, 0.94, 1.0) * min(1.0, a * 1.35), a);
+        }`,
+    });
+    const stars = new THREE.Points(g, m);
+    stars.frustumCulled = false;
+    stars.renderOrder = -8;
+    outsideCity.add(stars);
+  }
+
+  // City floor far below: glowing street grid + mist
+  const CITY_FLOOR = -13.5;
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(170, 90),
+    new THREE.MeshBasicMaterial({ map: makeCityFloorTexture(), fog: false })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, CITY_FLOOR, zBack - 46);
+  outsideCity.add(ground);
+
+  const mistTex = makeGlowTexture("rgba(120,200,255,0.55)", "rgba(90,80,200,0.22)");
+  for (const [mx, my, mz, sx, sz, op, col] of [
+    [0, CITY_FLOOR + 1.2, -30, 70, 34, 0.55, 0x6fd8ff],
+    [-18, CITY_FLOOR + 2.4, -40, 50, 30, 0.35, 0xb08cff],
+    [20, CITY_FLOOR + 2.0, -36, 50, 30, 0.35, 0xffb070],
+  ]) {
+    const mist = new THREE.Mesh(
+      new THREE.PlaneGeometry(sx, sz),
+      new THREE.MeshBasicMaterial({ map: mistTex, color: col, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+    );
+    mist.rotation.x = -Math.PI / 2;
+    mist.position.set(mx, my, mz);
+    outsideCity.add(mist);
+  }
+
+  // ---- Buildings ----
+  const boxes = []; // {x,y,z,w,h,d}
+  const neon = []; // {x,y,z,w,h,d,color}
+  const beacons = []; // {x,y,z,color,phase}
+  const tops = []; // roof records for beacons/billboards
+  const NEON = [0x22e6ff, 0x38bdf8, 0xa855f7, 0xffaa44];
+
+  const addTower = (x, z, w, d, top, base, opts = {}) => {
+    const hgt = top - base;
+    boxes.push({ x, y: base + hgt / 2, z, w, h: hgt, d });
+    let roofTop = top;
+    let roofW = w, roofD = d;
+    if (opts.stepped) {
+      const sh = 0.6 + rnd() * 1.1;
+      roofW = w * 0.68; roofD = d * 0.68;
+      boxes.push({ x, y: top + sh / 2, z, w: roofW, h: sh, d: roofD });
+      roofTop = top + sh;
+      if (opts.stepped > 1) {
+        const sh2 = 0.5 + rnd() * 0.8;
+        roofW *= 0.6; roofD *= 0.6;
+        boxes.push({ x, y: roofTop + sh2 / 2, z, w: roofW, h: sh2, d: roofD });
+        roofTop += sh2;
+      }
+    }
+    if (opts.spire) {
+      const sh = 1.4 + rnd() * 2.6;
+      boxes.push({ x, y: roofTop + sh / 2, z, w: 0.22, h: sh, d: 0.22 });
+      roofTop += sh;
+    }
+    if (opts.neon) {
+      const col = NEON[Math.floor(rnd() * NEON.length)];
+      const front = z + d / 2 + 0.04;
+      const kind = rnd();
+      if (kind < 0.45) {
+        // vertical edge strips on the front corners
+        neon.push({ x: x - w / 2 + 0.08, y: base + hgt / 2, z: front, w: 0.07, h: hgt * 0.96, d: 0.05, color: col });
+        neon.push({ x: x + w / 2 - 0.08, y: base + hgt / 2, z: front, w: 0.07, h: hgt * 0.96, d: 0.05, color: col });
+      } else if (kind < 0.75) {
+        // centre spine
+        neon.push({ x, y: base + hgt * 0.5, z: front, w: 0.09, h: hgt * 0.9, d: 0.05, color: col });
+      }
+      // roofline strip
+      neon.push({ x, y: top + 0.05, z: front, w: w * 0.98, h: 0.07, d: 0.06, color: col });
+    }
+    tops.push({ x, z, top: roofTop, w: roofW, d: roofD, beacon: opts.beacon });
+    if (opts.beacon) {
+      beacons.push({ x, y: roofTop + 0.35, z, color: rnd() > 0.35 ? 0xff2a3c : 0x22e6ff, phase: rnd() * 6.283 });
+    }
+  };
+
+  // Foreground hero towers (closest, framing the view, varied rooflines)
+  const heroes = [
+    [-15.8, -17.5, 4.2, 3.8, 0.4], [-9.2, -15.6, 3.6, 3.4, -1.1],
+    [-3.4, -19.8, 3.8, 3.4, 1.5], [4.4, -16.2, 3.4, 3.2, -0.6],
+    [9.6, -18.6, 4.0, 3.6, 2.0], [15.6, -16.4, 3.6, 3.4, -1.4],
+    [-22.4, -20.5, 4.4, 4.0, 1.2], [21.8, -20.0, 4.2, 3.8, 0.8],
+  ];
+  heroes.forEach(([x, z, w, d, top], i) => {
+    addTower(x + (rnd() - 0.5) * 0.8, z, w, d, top, CITY_FLOOR, {
+      stepped: i % 3 === 0 ? 1 : 0, spire: i % 4 === 0, neon: true, beacon: true,
+    });
+  });
+
+  // Mid-ground clusters
+  for (let i = 0; i < 34; i++) {
+    const x = -40 + (i + 0.5) * (80 / 34) + (rnd() - 0.5) * 1.6;
+    const z = -21 - rnd() * 13;
+    const w = 3.2 + rnd() * 3.6, d = 3.0 + rnd() * 3.2;
+    const top = -2.6 + rnd() * 3.4;
+    addTower(x, z, w, d, top, CITY_FLOOR, { stepped: rnd() > 0.5 ? 1 : 0, spire: rnd() > 0.7, neon: rnd() > 0.55, beacon: rnd() > 0.6 });
+  }
+
+  // Distant megastructures and spires
+  for (let i = 0; i < 46; i++) {
+    const x = -48 + rnd() * 96;
+    const z = -36 - rnd() * 19;
+    const w = 3.5 + rnd() * 5.5, d = 3.5 + rnd() * 5;
+    const top = -0.4 + rnd() * 4.8;
+    addTower(x, z, w, d, top, CITY_FLOOR - 2, { stepped: rnd() > 0.45 ? (rnd() > 0.5 ? 2 : 1) : 0, spire: rnd() > 0.55, neon: rnd() > 0.7, beacon: rnd() > 0.7 });
+  }
+  // Landmark mega-spires
+  [[-26, -46, 5.4, 6.2], [12, -50, 6.0, 7.6], [33, -44, 5.0, 5.6], [-6, -52, 5.6, 7.0]].forEach(([x, z, w, top]) => {
+    addTower(x, z, w, w, top, CITY_FLOOR - 2, { stepped: 2, spire: true, neon: true, beacon: true });
+  });
+
+  const buildingMat = makeCityBuildingMaterial();
+  const bGeo = new THREE.BoxGeometry(1, 1, 1);
+  const scaleArr = new Float32Array(boxes.length * 3);
+  boxes.forEach((b, i) => { scaleArr[i*3] = b.w; scaleArr[i*3+1] = b.h; scaleArr[i*3+2] = b.d; });
+  bGeo.setAttribute("aCityScale", new THREE.InstancedBufferAttribute(scaleArr, 3));
+  const bMesh = new THREE.InstancedMesh(bGeo, buildingMat, boxes.length);
+  const dummy = new THREE.Object3D();
+  boxes.forEach((b, i) => {
+    dummy.position.set(b.x, b.y, b.z);
+    dummy.scale.set(b.w, b.h, b.d);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    bMesh.setMatrixAt(i, dummy.matrix);
+  });
+  bMesh.instanceMatrix.needsUpdate = true;
+  bMesh.frustumCulled = false;
+  outsideCity.add(bMesh);
+
+  const neonMesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false, toneMapped: false }),
+    neon.length
+  );
+  const col = new THREE.Color();
+  neon.forEach((nrec, i) => {
+    dummy.position.set(nrec.x, nrec.y, nrec.z);
+    dummy.scale.set(nrec.w, nrec.h, nrec.d);
+    dummy.updateMatrix();
+    neonMesh.setMatrixAt(i, dummy.matrix);
+    col.setHex(nrec.color).multiplyScalar(1.7);
+    neonMesh.setColorAt(i, col);
+  });
+  neonMesh.instanceMatrix.needsUpdate = true;
+  if (neonMesh.instanceColor) neonMesh.instanceColor.needsUpdate = true;
+  neonMesh.frustumCulled = false;
+  outsideCity.add(neonMesh);
+
+  // Skybridges between a few mid towers
+  const bridgeMat = new THREE.MeshBasicMaterial({ color: 0x0a1224, fog: false });
+  [[-9.4, -18.8, -4.2, -23.5, 0.8], [4.6, -19.4, 10.2, -21.5, 1.6]].forEach(([x0, z0, x1, z1, y]) => {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    const br = new THREE.Mesh(new THREE.BoxGeometry(len, 0.35, 0.7), bridgeMat);
+    br.position.set((x0 + x1) / 2, y, (z0 + z1) / 2);
+    br.rotation.y = -Math.atan2(z1 - z0, x1 - x0);
+    outsideCity.add(br);
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(len, 0.06, 0.08), new THREE.MeshBasicMaterial({ color: new THREE.Color(0x22e6ff).multiplyScalar(1.6), toneMapped: false }));
+    strip.position.set((x0 + x1) / 2, y + 0.2, (z0 + z1) / 2 + 0.36);
+    strip.rotation.y = br.rotation.y;
+    outsideCity.add(strip);
+  });
+
+  // Holographic billboards on nearby towers, facing the room
+  const bbKinds = ["cyan", "magenta", "amber", "blue"];
+  const bbSpots = [
+    { x: -9.2, z: -15.6 + 1.7 + 0.25, y: -1.6, w: 1.7, h: 2.6 },
+    { x: 4.4, z: -16.2 + 1.6 + 0.25, y: -1.2, w: 1.6, h: 2.4 },
+    { x: 9.6, z: -18.6 + 1.8 + 0.25, y: 1.0, w: 1.8, h: 2.8 },
+    { x: -3.4, z: -19.8 + 1.7 + 0.25, y: 0.6, w: 1.6, h: 2.6 },
+  ];
+  bbSpots.forEach((s, i) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(s.w, s.h),
+      new THREE.MeshBasicMaterial({
+        map: makeBillboardTexture(bbKinds[i]), transparent: true, opacity: 0.85,
+        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false,
+      })
+    );
+    m.position.set(s.x, s.y, s.z);
+    m.userData.phase = i * 1.7;
+    outsideCity.add(m);
+    cityAnim.billboards.push(m);
+  });
+
+  // Rooftop aviation beacons
+  {
+    const glow = makeGlowTexture("rgba(255,255,255,1)", "rgba(255,255,255,0.35)");
+    const bm = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: glow, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false }),
+      beacons.length
+    );
+    beacons.forEach((b, i) => {
+      dummy.position.set(b.x, b.y, b.z + 0.2);
+      dummy.scale.set(1.1, 1.1, 1);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      bm.setMatrixAt(i, dummy.matrix);
+      bm.setColorAt(i, new THREE.Color(b.color));
+    });
+    bm.instanceMatrix.needsUpdate = true;
+    bm.frustumCulled = false;
+    bm.userData.beacons = beacons;
+    outsideCity.add(bm);
+    cityAnim.beacons = bm;
+  }
+
+  // ---- Flying traffic: hover-car sky lanes ----
+  const lanes = [
+    { y: 1.35, z: -10.4, dir: 1, speed: 3.6, n: 13, tilt: 0.0 },
+    { y: 2.15, z: -11.8, dir: -1, speed: 4.2, n: 13, tilt: 0.0 },
+    { y: 0.35, z: -12.8, dir: 1, speed: 4.6, n: 14, tilt: 0.015 },
+    { y: 3.15, z: -14.2, dir: -1, speed: 5.2, n: 13, tilt: -0.012 },
+    { y: -0.85, z: -13.6, dir: -1, speed: 3.8, n: 12, tilt: 0.01 },
+    { y: 4.6, z: -24.0, dir: 1, speed: 6.4, n: 14, tilt: -0.008 },
+  ];
+  const SPAN = 44;
+  const cars = [];
+  lanes.forEach((ln, li) => {
+    for (let i = 0; i < ln.n; i++) {
+      cars.push({
+        lane: li,
+        x: -SPAN + ((i + rnd() * 0.6) / ln.n) * SPAN * 2,
+        len: 1.0 + rnd() * 1.1,
+        yJit: (rnd() - 0.5) * 0.25,
+      });
+    }
+  });
+  const traffic = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false, toneMapped: false }),
+    cars.length
+  );
+  cars.forEach((c, i) => {
+    const ln = lanes[c.lane];
+    col.setHex(ln.dir > 0 ? (i % 3 === 0 ? 0xbff6ff : 0xe8fbff) : (i % 3 === 0 ? 0xff7a2a : 0xff2f3a)).multiplyScalar(1.8);
+    traffic.setColorAt(i, col);
+  });
+  if (traffic.instanceColor) traffic.instanceColor.needsUpdate = true;
+  traffic.frustumCulled = false;
+  traffic.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  outsideCity.add(traffic);
+  cityAnim.traffic = { mesh: traffic, cars, lanes, span: SPAN };
+
+  updateOutsideCity(0);
+  virtualRoomGroup.add(outsideCity);
+}
+
+function updateOutsideCity(elapsed) {
+  cityAnim.time.value = elapsed;
+  for (const b of cityAnim.billboards) {
+    const p = 0.5 + 0.5 * Math.sin(elapsed * 1.6 + b.userData.phase);
+    b.material.opacity = 0.62 + 0.3 * p;
+  }
+  const bm = cityAnim.beacons;
+  if (bm) {
+    const list = bm.userData.beacons;
+    const c = new THREE.Color();
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const pulse = Math.pow(0.5 + 0.5 * Math.sin(elapsed * 2.4 + b.phase), 3);
+      c.setHex(b.color).multiplyScalar(0.15 + 2.2 * pulse);
+      bm.setColorAt(i, c);
+    }
+    if (bm.instanceColor) bm.instanceColor.needsUpdate = true;
+  }
+  const tr = cityAnim.traffic;
+  if (tr && tr.mesh) {
+    const dummy = cityAnim.dummy || (cityAnim.dummy = new THREE.Object3D());
+    const S2 = tr.span * 2;
+    tr.cars.forEach((car, i) => {
+      const ln = tr.lanes[car.lane];
+      let x = car.x + ln.dir * ln.speed * elapsed;
+      x = ((x + tr.span) % S2 + S2) % S2 - tr.span;
+      const y = ln.y + car.yJit + ln.tilt * x;
+      dummy.position.set(x, y, ln.z);
+      dummy.rotation.set(0, 0, ln.tilt);
+      dummy.scale.set(car.len * 1.15, 0.09, 0.18);
+      dummy.updateMatrix();
+      tr.mesh.setMatrixAt(i, dummy.matrix);
+    });
+    tr.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+buildOutsideCity();
+
+// Room shell visibility: ON by default in desktop/phone preview, OFF automatically in Quest 3 passthrough.
+state.roomWalls = true;
+function applyRoomWalls() {
+  virtualRoomGroup.visible = state.roomWalls;
+  studioGroup.visible = !state.inXR && !state.roomWalls;
+  if (!state.inXR) {
+    scene.background = state.roomWalls ? new THREE.Color(0x0a0c12) : studioBg;
+    scene.fog = state.roomWalls ? null : new THREE.FogExp2(0x050b16, 0.065);
+  }
+  hemiLight.intensity = state.roomWalls ? 0.55 : 0.75;
+  keyLight.intensity = state.roomWalls ? 0.35 : 1.85;
+}
+applyRoomWalls();
+
+function setRoomWalls(on) {
+  state.roomWalls = !!on;
+  applyRoomWalls();
+  sync2DHUD();
+  redrawRightScreen();
+}
+
+// ---------- Hologram Scanline Texture ----------
+function createScanlineTexture() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0.0, "#10b8e8");
+  grad.addColorStop(0.48, "#5af2ff");
+  grad.addColorStop(0.5, "#ffffff");
+  grad.addColorStop(0.55, "#10b8e8");
+  grad.addColorStop(1.0, "#0868a8");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 128);
+  ctx.fillStyle = "rgba(0, 12, 24, 0.35)";
+  for (let y = 0; y < 128; y += 4) {
+    ctx.fillRect(0, y, 64, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 14);
+  return tex;
+}
+
+const holoScanTex = createScanlineTexture();
+const holoNovaMaterial = new THREE.MeshStandardMaterial({
+  color: 0x18c6f0,
+  emissive: 0x0088cc,
+  emissiveMap: holoScanTex,
+  emissiveIntensity: 0.62,
+  roughness: 0.32,
+  metalness: 0.22,
+  transparent: true,
+  opacity: 0.76,
+  side: THREE.FrontSide,
+  depthWrite: true,
+});
+
+// ---------- Floating 3D Holographic Air Screens ----------
+const interactiveScreens = [];
+
+function formatISTTime() {
+  try {
+    return new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true,
+    }).format(new Date()) + " IST";
+  } catch {
+    return new Date().toLocaleTimeString();
+  }
+}
+
+class HoloAirScreen {
+  constructor({ id, width, height, canvasW = 768, canvasH = 512, pos, rotY = 0, rotX = -0.14 }) {
+    this.id = id;
+    this.canvas = document.createElement("canvas");
+    this.canvas.width = canvasW;
+    this.canvas.height = canvasH;
+    this.ctx = this.canvas.getContext("2d");
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.buttons = []; // { x, y, w, h, label, active, onClick }
+
+    this.group = new THREE.Group();
+    this.group.position.set(...pos);
+    this.group.rotation.order = "YXZ";
+    this.group.rotation.y = rotY;
+    this.group.rotation.x = rotX;
+
+    const planeMat = new THREE.MeshBasicMaterial({
+      map: this.texture,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), planeMat);
+    this.mesh.userData.holoScreen = this;
+    this.group.add(this.mesh);
+
+    // Thin glowing border frame
+    const edges = new THREE.EdgesGeometry(new THREE.PlaneGeometry(width + 0.012, height + 0.012));
+    const frame = new THREE.LineSegments(
+      edges,
+      new THREE.LineBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.72 })
+    );
+    frame.position.z = -0.002;
+    this.group.add(frame);
+
+    roomRoot.add(this.group);
+    interactiveScreens.push(this.mesh);
+  }
+
+  beginDraw(title, subtitle) {
+    const { ctx, canvas } = this;
+    this.buttons = [];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Translucent glass panel fill
+    const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    bg.addColorStop(0, "rgba(6, 22, 42, 0.78)");
+    bg.addColorStop(1, "rgba(4, 14, 28, 0.64)");
+    ctx.fillStyle = bg;
+    this.roundRect(ctx, 8, 8, canvas.width - 16, canvas.height - 16, 20);
+    ctx.fill();
+
+    // Subtle scanlines
+    ctx.fillStyle = "rgba(34, 230, 255, 0.04)";
+    for (let y = 16; y < canvas.height - 16; y += 6) {
+      ctx.fillRect(14, y, canvas.width - 28, 2);
+    }
+
+    // Outer border
+    ctx.strokeStyle = "rgba(34, 230, 255, 0.65)";
+    ctx.lineWidth = 3;
+    this.roundRect(ctx, 8, 8, canvas.width - 16, canvas.height - 16, 20);
+    ctx.stroke();
+
+    // Header bar
+    ctx.fillStyle = "#22e6ff";
+    ctx.font = "700 24px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+    ctx.fillText(title, 30, 48);
+
+    ctx.fillStyle = "#95c6e0";
+    ctx.font = "500 17px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(subtitle, canvas.width - 30, 47);
+    ctx.textAlign = "left";
+
+    ctx.strokeStyle = "rgba(34, 230, 255, 0.28)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(26, 64);
+    ctx.lineTo(canvas.width - 26, 64);
+    ctx.stroke();
+  }
+
+  addButton(x, y, w, h, label, active, onClick) {
+    const { ctx } = this;
+    ctx.fillStyle = active ? "rgba(34, 230, 255, 0.34)" : "rgba(12, 34, 62, 0.72)";
+    this.roundRect(ctx, x, y, w, h, 10);
+    ctx.fill();
+    ctx.strokeStyle = active ? "#6cf4ff" : "rgba(34, 230, 255, 0.38)";
+    ctx.lineWidth = active ? 2.5 : 1.5;
+    this.roundRect(ctx, x, y, w, h, 10);
+    ctx.stroke();
+
+    ctx.fillStyle = active ? "#ffffff" : "#d8f2ff";
+    ctx.font = "600 16px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+
+    this.buttons.push({ x, y, w, h, label, onClick });
+  }
+
+  endDraw() {
+    this.texture.needsUpdate = true;
+  }
+
+  handleUV(uv) {
+    const px = uv.x * this.canvas.width;
+    const py = (1 - uv.y) * this.canvas.height;
+    for (const b of this.buttons) {
+      if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
+        b.onClick();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+}
+
+// Create the 3 floating air screens above the Curved Command Console Desk
+const centerScreen = new HoloAirScreen({
+  id: "center",
+  width: 0.78,
+  height: 0.48,
+  canvasW: 780,
+  canvasH: 480,
+  pos: [0, 0.96, -1.08],
+  rotY: 0,
+  rotX: -0.16,
+});
+
+const leftScreen = new HoloAirScreen({
+  id: "left",
+  width: 0.64,
+  height: 0.44,
+  canvasW: 640,
+  canvasH: 440,
+  pos: [-0.82, 0.97, -0.92],
+  rotY: 0.42,
+  rotX: -0.14,
+});
+
+const rightScreen = new HoloAirScreen({
+  id: "right",
+  width: 0.64,
+  height: 0.44,
+  canvasW: 640,
+  canvasH: 440,
+  pos: [0.82, 0.97, -0.92],
+  rotY: -0.42,
+  rotX: -0.14,
+});
+
+// Live glowing hologram plane inside Hollow Display Frame
+const frameHoloCanvas = document.createElement("canvas");
+frameHoloCanvas.width = 768;
+frameHoloCanvas.height = 448;
+const frameHoloCtx = frameHoloCanvas.getContext("2d");
+const frameHoloTex = new THREE.CanvasTexture(frameHoloCanvas);
+frameHoloTex.colorSpace = THREE.SRGBColorSpace;
+const frameHoloMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.72, 1.02),
+  new THREE.MeshBasicMaterial({
+    map: frameHoloTex,
+    transparent: true,
+    opacity: 0.86,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  })
+);
+frameHoloMesh.position.set(-2.75, 0.88, -3.75);
+frameHoloMesh.rotation.y = 0.35;
+roomRoot.add(frameHoloMesh);
+
+function drawFrameHologram(t) {
+  const ctx = frameHoloCtx;
+  const W = frameHoloCanvas.width;
+  const H = frameHoloCanvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const g = ctx.createRadialGradient(W * 0.5, H * 0.5, 20, W * 0.5, H * 0.5, W * 0.55);
+  g.addColorStop(0, "rgba(0, 212, 255, 0.24)");
+  g.addColorStop(1, "rgba(0, 60, 120, 0.04)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // Rotating orbital core ring
+  ctx.save();
+  ctx.translate(W * 0.5, H * 0.52);
+  ctx.strokeStyle = "rgba(34, 230, 255, 0.72)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(0, 0, 108, t * 0.7, t * 0.7 + Math.PI * 1.45);
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(130, 245, 255, 0.5)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, 82, -t * 1.1, -t * 1.1 + Math.PI * 1.25);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = "#7cf6ff";
+  ctx.font = "700 28px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("ONYX // NOVA SPATIAL CORE", W * 0.5, 58);
+
+  ctx.fillStyle = "#bdeeff";
+  ctx.font = "600 18px monospace";
+  ctx.fillText(`ACTIVE: ${(ANIM_LABELS[state.currentAnim] || state.currentAnim).toUpperCase()} · ${formatISTTime()}`, W * 0.5, H - 36);
+  ctx.textAlign = "left";
+  frameHoloTex.needsUpdate = true;
+}
+
+function redrawCenterScreen() {
+  centerScreen.beginDraw("NOVA COMMAND HUD", formatISTTime());
+  const quickAnims = ["Idle", "Wave", "TalkOpen", "TalkPassionate", "Walk", "HotWalk", "StandClap", "HipHopDance"];
+  const avail = quickAnims.filter((a) => state.animNames.includes(a));
+  const cols = 4;
+  const bw = 172;
+  const bh = 52;
+  const gx = 12;
+  const gy = 12;
+  avail.forEach((name, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const x = 28 + col * (bw + gx);
+    const y = 84 + row * (bh + gy);
+    const label = (ANIM_LABELS[name] || name).replace("Talk ", "T:").slice(0, 15);
+    centerScreen.addButton(x, y, bw, bh, label, state.currentAnim === name, () => playAnimation(name));
+  });
+
+  // Mode buttons row
+  const my = 232;
+  centerScreen.addButton(28, my, 232, 54, state.hologramMode ? "Hologram: ON" : "Realistic PBR", state.hologramMode, () => setHologramMode(!state.hologramMode));
+  centerScreen.addButton(274, my, 232, 54, state.droneOrbit ? "Drone: Orbiting" : "Drone: Hover", state.droneOrbit, () => setDroneOrbit(!state.droneOrbit));
+  centerScreen.addButton(520, my, 232, 54, "Next Dance", false, () => cycleDance());
+
+  // Scene mode row
+  const sy = 310;
+  centerScreen.addButton(28, sy, 232, 52, "Full MR Room", state.sceneMode === "full", () => setSceneMode("full"));
+  centerScreen.addButton(274, sy, 232, 52, "Work Desk + Nova", state.sceneMode === "desk", () => setSceneMode("desk"));
+  centerScreen.addButton(520, sy, 232, 52, "Props Only", state.sceneMode === "props", () => setSceneMode("props"));
+
+  const ctx = centerScreen.ctx;
+  ctx.fillStyle = "#8fd4ec";
+  ctx.font = "500 17px monospace";
+  ctx.fillText(`ACTIVE CLIP: ${ANIM_LABELS[state.currentAnim] || state.currentAnim} (${state.animNames.length} loaded)`, 30, 412);
+  ctx.fillStyle = "#62b5d6";
+  ctx.fillText(`MODE: ${state.inXR ? "QUEST 3 PASSTHROUGH AR" : "3D STUDIO PREVIEW"} · SCALE: ${state.scalePreset.toUpperCase()}`, 30, 444);
+  centerScreen.endDraw();
+}
+
+function redrawLeftScreen(t) {
+  leftScreen.beginDraw("ONYX TELEMETRY", state.inXR ? "XR AR LIVE" : "PREVIEW");
+  const ctx = leftScreen.ctx;
+
+  // Animated waveform
+  ctx.strokeStyle = "#22e6ff";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let i = 0; i <= 56; i++) {
+    const x = 32 + (i / 56) * (leftScreen.canvas.width - 64);
+    const amp = 24 + 14 * Math.sin(t * 2.4 + i * 0.28) * Math.cos(t * 1.1 + i * 0.12);
+    const y = 148 + Math.sin(i * 0.45 + t * 5.2) * amp;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Telemetry metrics
+  const rows = [
+    ["PASSTHROUGH", state.inXR ? "ACTIVE (LOCAL-FLOOR)" : state.xrSupported ? "READY (QUEST 3)" : "DESKTOP PREVIEW"],
+    ["FRAME RATE", `${state.fps} FPS`],
+    ["CHARACTER", `NOVA B1 · 1.65M · ${state.animNames.length} ANIMS`],
+    ["RENDER MODE", state.hologramMode ? "3D HOLOGRAM SCANLINE" : "FULL PBR REALISTIC"],
+    ["ASSETS", `${state.loadedAssets.length}/${PROP_DEFS.length + 2} GLB LOADED`],
+    ["FLOOR OFFSET", `${(state.floorOffset * 100).toFixed(0)} cm`],
+  ];
+  rows.forEach(([k, v], i) => {
+    const y = 232 + i * 32;
+    ctx.fillStyle = "#6ca8c7";
+    ctx.font = "600 15px monospace";
+    ctx.fillText(k, 32, y);
+    ctx.fillStyle = "#e6faff";
+    ctx.textAlign = "right";
+    ctx.fillText(v, leftScreen.canvas.width - 32, y);
+    ctx.textAlign = "left";
+  });
+  leftScreen.endDraw();
+}
+
+function redrawRightScreen() {
+  rightScreen.beginDraw("SPATIAL CONTROLS", "QUEST 3 HUD");
+  rightScreen.addButton(28, 84, 184, 50, "Recenter", false, () => recenterRoom());
+  rightScreen.addButton(226, 84, 184, 50, "Floor +5cm", false, () => adjustFloor(0.05));
+  rightScreen.addButton(424, 84, 184, 50, "Floor -5cm", false, () => adjustFloor(-0.05));
+
+  rightScreen.addButton(28, 150, 184, 50, "Full 1.0x", state.scalePreset === "full", () => setScalePreset("full"));
+  rightScreen.addButton(226, 150, 184, 50, "Close 0.82x", state.scalePreset === "close", () => setScalePreset("close"));
+  rightScreen.addButton(424, 150, 184, 50, "Mini 0.35x", state.scalePreset === "mini", () => setScalePreset("mini"));
+
+  // Category toggles 2x2
+  PROP_CATEGORIES.forEach((c, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const x = 28 + col * 296;
+    const y = 214 + row * 56;
+    rightScreen.addButton(x, y, 282, 46, `${c.label}: ${state.catVisible[c.key] ? "ON" : "OFF"}`, state.catVisible[c.key], () => toggleCategory(c.key));
+  });
+  rightScreen.addButton(28, 330, 580, 46, state.roomWalls ? "Room Walls: ON" : "Room Walls: OFF", state.roomWalls, () => setRoomWalls(!state.roomWalls));
+  rightScreen.endDraw();
+}
+
+// ---------- Asset Loading ----------
+const loader = new GLTFLoader();
+let novaRoot = null;
+let novaMixer = null;
+const novaActions = new Map();
+let activeAction = null;
+let droneRoot = null;
+const propNodes = {};
+
+async function loadGLB(url, tag) {
+  const gltf = await loader.loadAsync(url);
+  state.loadedAssets.push(tag);
+  gltf.scene.traverse((child) => {
+    if (child.isMesh) {
+      child.castShadow = true;
+      child.receiveShadow = true;
+    }
+  });
+  return gltf;
+}
+
+async function initAssets() {
+  const loaderSub = document.getElementById("loader-sub");
+
+  // 1. Load Nova B1 + all 14 animations
+  loaderSub.textContent = "Loading Nova B1 rigged character & 14 animations...";
+  const novaGltf = await loadGLB("./assets/nova_b1_mr.glb", "nova_b1_mr.glb");
+  novaRoot = novaGltf.scene;
+  // Place Nova standing cleanly on top of the Floor AI Projection Pad (top surface ~0.16m)
+  novaRoot.position.set(0, 0.16, -2.52);
+  novaRoot.rotation.y = 0;
+
+  novaRoot.traverse((child) => {
+    if (child.isMesh) {
+      child.userData.origMaterial = child.material;
+      child.frustumCulled = false;
+    }
+  });
+  roomRoot.add(novaRoot);
+
+  novaMixer = new THREE.AnimationMixer(novaRoot);
+  novaGltf.animations.forEach((clip) => {
+    const action = novaMixer.clipAction(clip);
+    novaActions.set(clip.name, action);
+  });
+  state.animNames = Array.from(novaActions.keys());
+
+  if (novaActions.has("Idle")) {
+    playAnimation("Idle", true);
+  } else if (state.animNames.length > 0) {
+    playAnimation(state.animNames[0], true);
+  }
+
+  // 2. Load AI Companion Drone (clean-back copy)
+  loaderSub.textContent = "Loading AI Companion Drone & Command Centre props...";
+  const dronePromise = loadGLB("./assets/ai_drone_mr.glb", "ai_drone_mr.glb").then((g) => {
+    droneRoot = g.scene;
+    droneRoot.position.set(1.08, 1.58, -2.18);
+    droneRoot.rotation.y = Math.PI - 0.35;
+    roomRoot.add(droneRoot);
+  });
+
+  // 3. Load all 6 grounded hero props in parallel
+  const propPromises = PROP_DEFS.map((def) =>
+    loadGLB(def.file, def.file.split("/").pop()).then((g) => {
+      const node = g.scene;
+      node.position.set(...def.pos);
+      node.rotation.y = def.rotY || 0;
+      if (def.scale) node.scale.setScalar(def.scale);
+      roomRoot.add(node);
+      propNodes[def.key] = node;
+    })
+  );
+
+  await Promise.all([dronePromise, ...propPromises]);
+
+  // Subtle volumetric projection beams from the floor holo projectors toward Nova / the pad
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0x22e6ff, transparent: true, opacity: 0.10, side: THREE.DoubleSide,
+    depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const novaTarget = new THREE.Vector3(0, 1.25, -2.52);
+  for (const key of ["projectorL", "projectorR"]) {
+    const p = propNodes[key];
+    if (!p) continue;
+    const from = new THREE.Vector3(p.position.x, p.position.y + 0.16, p.position.z);
+    const dir = new THREE.Vector3().subVectors(novaTarget, from);
+    const len = dir.length();
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.42, len, 28, 1, true), beamMat);
+    cone.position.copy(from).addScaledVector(dir, 0.5);
+    cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir.clone().normalize());
+    roomRoot.add(cone);
+    projectorFx.push(cone);
+  }
+  // Desk projector: small upward hologram cone
+  if (propNodes.deskProjector) {
+    const dp = propNodes.deskProjector.position;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.34, 24, 1, true), beamMat);
+    cone.position.set(dp.x, dp.y + 0.08 + 0.17, dp.z);
+    roomRoot.add(cone);
+    projectorFx.push(cone);
+  }
+
+  build2DHUD();
+  applySceneMode();
+  redrawCenterScreen();
+  redrawRightScreen();
+  redrawLeftScreen(0);
+  drawFrameHologram(0);
+
+  document.getElementById("loader").classList.add("hidden");
+}
+
+// ---------- Actions & Controls ----------
+function playAnimation(name, immediate = false) {
+  const next = novaActions.get(name);
+  if (!next) return;
+  if (activeAction && activeAction !== next) {
+    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    if (immediate) {
+      activeAction.stop();
+    } else {
+      activeAction.crossFadeTo(next, 0.35, true);
+    }
+  } else {
+    next.reset().play();
+  }
+  activeAction = next;
+  state.currentAnim = name;
+  sync2DHUD();
+  redrawCenterScreen();
+}
+
+const danceList = ["AllNightDance", "BoomDance", "HipHopDance", "RhythmicDance"];
+let danceIdx = 0;
+function cycleDance() {
+  const avail = danceList.filter((d) => novaActions.has(d));
+  if (!avail.length) return;
+  const pick = avail[danceIdx % avail.length];
+  danceIdx++;
+  playAnimation(pick);
+}
+
+function setHologramMode(enabled) {
+  state.hologramMode = enabled;
+  if (novaRoot) {
+    novaRoot.traverse((child) => {
+      if (child.isMesh && child.userData.origMaterial) {
+        child.material = enabled ? holoNovaMaterial : child.userData.origMaterial;
+      }
+    });
+  }
+  sync2DHUD();
+  redrawCenterScreen();
+}
+
+function setDroneOrbit(enabled) {
+  state.droneOrbit = enabled;
+  sync2DHUD();
+  redrawCenterScreen();
+}
+
+function setSceneMode(mode) {
+  state.sceneMode = mode;
+  applySceneMode();
+  sync2DHUD();
+  redrawCenterScreen();
+}
+
+function applySceneMode() {
+  const showNova = state.sceneMode !== "props";
+  if (novaRoot) novaRoot.visible = showNova;
+  padRing.visible = state.propVisible.floorPad;
+
+  PROP_DEFS.forEach((def) => {
+    const node = propNodes[def.key];
+    if (!node) return;
+    const allowedByMode = state.sceneMode === "desk" ? def.deskGroup : true;
+    node.visible = allowedByMode && state.propVisible[def.key] && state.catVisible[def.cat] !== false;
+  });
+  frameHoloMesh.visible = state.sceneMode !== "desk" && state.propVisible.holoFrame && state.catVisible.command !== false;
+  projectorFx.forEach((fx) => { fx.visible = state.catVisible.projectors !== false; });
+  coreEmitterRing.visible = state.sceneMode !== "desk" && state.propVisible.pedestal;
+}
+
+const projectorFx = [];
+function toggleCategory(cat) {
+  state.catVisible[cat] = !state.catVisible[cat];
+  applySceneMode();
+  sync2DHUD();
+  redrawRightScreen();
+}
+
+function toggleProp(key) {
+  state.propVisible[key] = !state.propVisible[key];
+  applySceneMode();
+  sync2DHUD();
+  redrawRightScreen();
+}
+
+function setScalePreset(preset) {
+  state.scalePreset = preset;
+  if (preset === "full") {
+    roomRoot.scale.setScalar(1.0);
+    roomRoot.position.z = 0;
+  } else if (preset === "close") {
+    roomRoot.scale.setScalar(0.82);
+    roomRoot.position.z = 0.45;
+  } else if (preset === "mini") {
+    roomRoot.scale.setScalar(0.35);
+    roomRoot.position.z = -0.35;
+  }
+  roomRoot.position.y = state.floorOffset;
+  sync2DHUD();
+  redrawCenterScreen();
+  redrawRightScreen();
+}
+
+function adjustFloor(delta) {
+  state.floorOffset = Math.max(-0.5, Math.min(1.2, state.floorOffset + delta));
+  roomRoot.position.y = state.floorOffset;
+  redrawRightScreen();
+}
+
+function recenterRoom() {
+  if (state.inXR) {
+    const xrCam = renderer.xr.getCamera();
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
+    dir.y = 0;
+    dir.normalize();
+    const yaw = Math.atan2(-dir.x, -dir.z);
+    roomRoot.position.set(xrCam.position.x, state.floorOffset, xrCam.position.z);
+    roomRoot.rotation.y = yaw;
+  } else {
+    roomRoot.position.set(0, state.floorOffset, 0);
+    roomRoot.rotation.y = 0;
+    camera.position.set(0.0, 1.56, 1.55);
+    controls.target.set(0, 1.08, -1.65);
+    controls.update();
+  }
+}
+
+// ---------- 2D HUD Binding ----------
+function build2DHUD() {
+  const grid = document.getElementById("anim-grid");
+  document.getElementById("anim-count").textContent = String(state.animNames.length);
+  grid.innerHTML = "";
+  state.animNames.forEach((name) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.dataset.anim = name;
+    b.textContent = ANIM_LABELS[name] || name;
+    b.onclick = () => playAnimation(name);
+    grid.appendChild(b);
+  });
+
+  const propWrap = document.getElementById("prop-toggles");
+  propWrap.innerHTML = "";
+  PROP_CATEGORIES.forEach((cat) => {
+    const b = document.createElement("button");
+    b.className = "chip active";
+    b.dataset.cat = cat.key;
+    b.textContent = cat.label;
+    b.onclick = () => toggleCategory(cat.key);
+    propWrap.appendChild(b);
+  });
+  PROP_DEFS.forEach((def) => {
+    const b = document.createElement("button");
+    b.className = "chip active";
+    b.dataset.prop = def.key;
+    b.textContent = def.label;
+    b.onclick = () => toggleProp(def.key);
+    propWrap.appendChild(b);
+  });
+
+  document.querySelectorAll("[data-scene]").forEach((el) => {
+    el.onclick = () => setSceneMode(el.dataset.scene);
+  });
+  document.querySelectorAll("[data-scale]").forEach((el) => {
+    el.onclick = () => setScalePreset(el.dataset.scale);
+  });
+
+  document.getElementById("btn-holo").onclick = () => setHologramMode(!state.hologramMode);
+  document.getElementById("btn-holo-top").onclick = () => setHologramMode(!state.hologramMode);
+  document.getElementById("btn-drone-orbit").onclick = () => setDroneOrbit(!state.droneOrbit);
+  document.getElementById("btn-recenter").onclick = () => recenterRoom();
+  document.getElementById("btn-floor-up").onclick = () => adjustFloor(0.05);
+  document.getElementById("btn-floor-down").onclick = () => adjustFloor(-0.05);
+  document.getElementById("btn-room-walls").onclick = () => setRoomWalls(!state.roomWalls);
+  document.getElementById("btn-room-top").onclick = () => setRoomWalls(!state.roomWalls);
+
+  const hudPanel = document.getElementById("hud-panel");
+  document.getElementById("btn-toggle-hud").onclick = () => hudPanel.classList.toggle("collapsed");
+
+  sync2DHUD();
+}
+
+function sync2DHUD() {
+  document.querySelectorAll("#anim-grid .chip").forEach((el) => {
+    el.classList.toggle("active", el.dataset.anim === state.currentAnim);
+  });
+  document.querySelectorAll("[data-scene]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.scene === state.sceneMode);
+  });
+  document.querySelectorAll("[data-scale]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.scale === state.scalePreset);
+  });
+  document.querySelectorAll("[data-prop]").forEach((el) => {
+    el.classList.toggle("active", !!state.propVisible[el.dataset.prop]);
+  });
+  document.querySelectorAll("[data-cat]").forEach((el) => {
+    el.classList.toggle("active", !!state.catVisible[el.dataset.cat]);
+  });
+
+  const holoBtn = document.getElementById("btn-holo");
+  const holoTop = document.getElementById("btn-holo-top");
+  holoBtn.classList.toggle("active", state.hologramMode);
+  holoTop.classList.toggle("active", state.hologramMode);
+  holoTop.textContent = state.hologramMode ? "Hologram: ON" : "Hologram: OFF";
+
+  document.getElementById("btn-drone-orbit").classList.toggle("active", state.droneOrbit);
+  document.getElementById("pill-anim").textContent = ANIM_LABELS[state.currentAnim] || state.currentAnim;
+  document.getElementById("pill-mode").textContent = state.hologramMode ? "Hologram" : "Realistic";
+  const rw = document.getElementById("btn-room-walls");
+  if (rw) {
+    rw.classList.toggle("active", !!state.roomWalls);
+    rw.textContent = state.roomWalls ? "Room Walls: ON" : "Room Walls: OFF";
+  }
+  const rt = document.getElementById("btn-room-top");
+  if (rt) {
+    rt.classList.toggle("active", !!state.roomWalls);
+    rt.textContent = state.roomWalls ? "Room: ON" : "Room: OFF";
+  }
+}
+
+// ---------- WebXR Immersive-AR Passthrough & Controller Raycast ----------
+const raycaster = new THREE.Raycaster();
+const tempMatrix = new THREE.Matrix4();
+const controllerFactory = new XRControllerModelFactory();
+
+function setupXRControllers() {
+  for (let i = 0; i < 2; i++) {
+    const ctrl = renderer.xr.getController(i);
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, -4),
+    ]);
+    const lineMat = new THREE.LineBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.75 });
+    ctrl.add(new THREE.Line(lineGeo, lineMat));
+    ctrl.addEventListener("selectstart", () => handleXRSelect(ctrl));
+    scene.add(ctrl);
+
+    const grip = renderer.xr.getControllerGrip(i);
+    grip.add(controllerFactory.createControllerModel(grip));
+    scene.add(grip);
+  }
+}
+setupXRControllers();
+
+function handleXRSelect(controller) {
+  tempMatrix.identity().extractRotation(controller.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+  const hits = raycaster.intersectObjects(interactiveScreens, false);
+  if (hits.length > 0 && hits[0].uv) {
+    hits[0].object.userData.holoScreen.handleUV(hits[0].uv);
+  }
+}
+
+// Desktop / mobile direct click on 3D floating air screens
+const pointer = new THREE.Vector2();
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (state.inXR) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(interactiveScreens, false);
+  if (hits.length > 0 && hits[0].uv) {
+    hits[0].object.userData.holoScreen.handleUV(hits[0].uv);
+  }
+});
+
+let currentXRSession = null;
+const btnEnterXR = document.getElementById("btn-enter-xr");
+const xrLabel = document.getElementById("xr-support-label");
+
+async function checkXRSupport() {
+  if ("xr" in navigator && navigator.xr) {
+    try {
+      const arOk = await navigator.xr.isSessionSupported("immersive-ar");
+      state.xrSupported = arOk;
+      if (arOk) {
+        btnEnterXR.disabled = false;
+        xrLabel.textContent = "Quest 3 WebXR Passthrough Ready";
+      } else {
+        xrLabel.textContent = "3D Studio Preview (Open in Quest 3 for AR)";
+      }
+    } catch {
+      xrLabel.textContent = "3D Studio Preview";
+    }
+  } else {
+    xrLabel.textContent = "3D Studio Preview (Open in Quest 3 Browser for AR)";
+  }
+}
+checkXRSupport();
+
+btnEnterXR.onclick = async () => {
+  if (currentXRSession) {
+    await currentXRSession.end();
+    return;
+  }
+  try {
+    const session = await navigator.xr.requestSession("immersive-ar", {
+      optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking", "hit-test"],
+    });
+    currentXRSession = session;
+    session.addEventListener("end", () => {
+      currentXRSession = null;
+      state.inXR = false;
+      renderer.setClearColor(0x050b16, 1);
+      state.roomWalls = true; // restore virtual room for desktop/phone preview
+      applyRoomWalls();
+      sync2DHUD();
+      redrawRightScreen();
+      btnEnterXR.textContent = "Enter Mixed Reality";
+      redrawCenterScreen();
+      redrawLeftScreen(0);
+    });
+    state.inXR = true;
+    scene.background = null;
+    scene.fog = null;
+    renderer.setClearColor(0x000000, 0);
+    state.roomWalls = false; // real physical room shows through passthrough
+    applyRoomWalls();
+    sync2DHUD();
+    redrawRightScreen();
+    await renderer.xr.setSession(session);
+    btnEnterXR.textContent = "Exit Mixed Reality";
+    redrawCenterScreen();
+  } catch (err) {
+    console.warn("XR session start failed:", err);
+  }
+};
+
+// ---------- Animation Loop ----------
+const clock = new THREE.Clock();
+let frameCount = 0;
+let lastFpsTime = performance.now();
+let lastScreenDraw = 0;
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const elapsed = clock.elapsedTime;
+
+  if (novaMixer) novaMixer.update(dt);
+
+  // Scroll hologram scanlines
+  if (state.hologramMode) {
+    holoScanTex.offset.y = (elapsed * 0.45) % 1;
+  }
+
+  // AI Companion Drone hover / orbit
+  if (droneRoot) {
+    if (state.droneOrbit) {
+      const ang = elapsed * 0.55;
+      droneRoot.position.x = Math.cos(ang) * 1.45;
+      droneRoot.position.z = -1.95 + Math.sin(ang) * 1.05;
+      droneRoot.position.y = 1.62 + Math.sin(elapsed * 2.2) * 0.08;
+      droneRoot.rotation.y = -ang + Math.PI * 1.5;
+    } else {
+      droneRoot.position.x = 1.08 + Math.sin(elapsed * 0.9) * 0.06;
+      droneRoot.position.z = -2.18 + Math.cos(elapsed * 0.7) * 0.05;
+      droneRoot.position.y = 1.58 + Math.sin(elapsed * 2.0) * 0.065;
+      droneRoot.rotation.y = Math.PI - 0.35 + Math.sin(elapsed * 0.6) * 0.12;
+    }
+    droneRoot.rotation.z = Math.sin(elapsed * 1.5) * 0.04;
+  }
+
+  // Outside city: flying traffic, beacons, holograms, stars
+  if (virtualRoomGroup.visible) updateOutsideCity(elapsed);
+
+  // Onyx Core gentle rotation & float above pedestal
+  const core = propNodes.onyxCore;
+  if (core && core.visible) {
+    core.rotation.y = elapsed * 0.65;
+    core.position.y = 1.32 + Math.sin(elapsed * 1.8) * 0.035;
+  }
+
+  // Periodic HUD canvas refresh (~8 Hz)
+  if (elapsed - lastScreenDraw > 0.125) {
+    lastScreenDraw = elapsed;
+    redrawLeftScreen(elapsed);
+    drawFrameHologram(elapsed);
+    if (Math.floor(elapsed) !== Math.floor(elapsed - 0.125)) {
+      redrawCenterScreen();
+    }
+  }
+
+  // FPS counter
+  frameCount++;
+  const now = performance.now();
+  if (now - lastFpsTime >= 600) {
+    state.fps = Math.round((frameCount * 1000) / (now - lastFpsTime));
+    document.getElementById("pill-fps").textContent = String(state.fps);
+    frameCount = 0;
+    lastFpsTime = now;
+  }
+
+  if (!state.inXR) {
+    controls.update();
+    if (state.roomWalls && state.scalePreset !== "mini") {
+      const s = roomRoot.scale.x;
+      const pad = 0.25 * s;
+      camera.position.x = THREE.MathUtils.clamp(camera.position.x, roomRoot.position.x - ROOM.halfW * s + pad, roomRoot.position.x + ROOM.halfW * s - pad);
+      camera.position.z = THREE.MathUtils.clamp(camera.position.z, roomRoot.position.z + ROOM.zBack * s + pad, roomRoot.position.z + ROOM.zFront * s - pad);
+      camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.2, roomRoot.position.y + ROOM.h * s - 0.2);
+    }
+  }
+  renderer.render(scene, camera);
+});
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Debug / verification handle
+window.__NOVA_MR__ = {
+  state,
+  playAnimation,
+  setHologramMode,
+  setSceneMode,
+  setScalePreset,
+  setDroneOrbit,
+  recenterRoom,
+  setRoomWalls,
+  virtualRoomGroup,
+  outsideCity,
+  roomRoot,
+  propNodes,
+  get nova() { return novaRoot; },
+  setCameraView(pos, target) {
+    camera.position.set(...pos);
+    controls.target.set(...target);
+    controls.update();
+  },
+  stepMixer(sec) {
+    if (novaMixer) novaMixer.update(sec);
+  },
+  toggleHud(show) {
+    document.getElementById("hud-panel").classList.toggle("collapsed", !show);
+  },
+};
+
+initAssets().catch((err) => {
+  console.error("Failed to initialize NOVA MR Room:", err);
+  document.getElementById("loader-text").textContent = "Asset Load Error";
+  document.getElementById("loader-sub").textContent = String(err.message || err);
+});
