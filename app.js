@@ -74,7 +74,7 @@ const PROP_CATEGORIES = [
 const state = {
   xrSupported: false,
   inXR: false,
-  avatarId: "egkin", // "egkin" (Daz Genesis 9 HD VRM) | "b1" (Meshy GLB)
+  avatarId: "black_outfit", // "black_outfit" | "white_denim" | "bra_bikini" | "meshy_b1"
   hologramMode: false,
   droneOrbit: false,
   sceneMode: "full", // "full" | "desk" | "props"
@@ -1543,6 +1543,98 @@ const ALL_ANIM_KEYS = Object.keys(ANIM_LABELS);
 let novaRoot = null;
 let egkinVrm = null;
 let egkinRoot = null;
+let egkinBikiniVrm = null;
+let egkinBikiniRoot = null;
+let egkinBikiniLoading = null;
+
+const variantTexLoader = new THREE.TextureLoader();
+const variantTexCache = {};
+function getVariantTexture(url) {
+  if (!variantTexCache[url]) {
+    const tex = variantTexLoader.load(url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    variantTexCache[url] = tex;
+  }
+  return variantTexCache[url];
+}
+
+function applyEgKinOutfitVariant(mode) {
+  if (!egkinRoot) return;
+  const isWhiteDenim = mode === "white_denim";
+  const coralTex = isWhiteDenim ? getVariantTexture("./assets/hair_coral_pink.jpg") : null;
+  const whiteShirtTex = isWhiteDenim ? getVariantTexture("./assets/shirt_white.jpg") : null;
+  const denimShortsTex = isWhiteDenim ? getVariantTexture("./assets/shorts_denim_lightblue.jpg") : null;
+
+  egkinRoot.traverse((child) => {
+    if (!child.isMesh) return;
+    const orig = child.userData.origMaterial;
+    if (!orig) return;
+    const mats = Array.isArray(orig) ? orig : [orig];
+    for (const m of mats) {
+      if (!m) continue;
+      const lower = (m.name || "").trim().toLowerCase();
+      if (!m.userData.blackOrig) {
+        m.userData.blackOrig = {
+          map: m.map || null,
+          color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+          roughness: m.roughness,
+          sheen: m.sheen,
+          sheenColor: m.sheenColor ? m.sheenColor.clone() : null,
+          clearcoat: m.clearcoat,
+          envMapIntensity: m.envMapIntensity,
+        };
+      }
+      const bo = m.userData.blackOrig;
+      if (lower.includes("hime") || lower.startsWith("hair")) {
+        if (isWhiteDenim) {
+          m.map = coralTex;
+          if (m.color) m.color.setHex(0xffffff);
+          m.roughness = 0.46;
+          if (m.sheen !== undefined) m.sheen = 0.30;
+          if (m.sheenColor) m.sheenColor.setHex(0x7a4244);
+          if (m.clearcoat !== undefined) m.clearcoat = 0.12;
+          m.envMapIntensity = 0.34;
+        } else {
+          m.map = bo.map;
+          if (m.color) m.color.copy(bo.color);
+          m.roughness = bo.roughness;
+          if (m.sheen !== undefined) m.sheen = bo.sheen;
+          if (m.sheenColor && bo.sheenColor) m.sheenColor.copy(bo.sheenColor);
+          if (m.clearcoat !== undefined) m.clearcoat = bo.clearcoat;
+          m.envMapIntensity = bo.envMapIntensity;
+        }
+        m.needsUpdate = true;
+      } else if (lower === "shirt" || lower === "trim_arms" || lower === "trim_neck" || lower === "trim_hip") {
+        if (isWhiteDenim) {
+          m.map = whiteShirtTex;
+          if (m.color) m.color.setHex(0xffffff);
+          m.roughness = 0.84;
+          m.envMapIntensity = 0.48;
+        } else {
+          m.map = bo.map;
+          if (m.color) m.color.copy(bo.color);
+          m.roughness = bo.roughness;
+          m.envMapIntensity = bo.envMapIntensity;
+        }
+        m.needsUpdate = true;
+      } else if (lower === "pants" || lower === "trim" || lower === "waistband") {
+        if (isWhiteDenim) {
+          m.map = denimShortsTex;
+          if (m.color) m.color.setHex(0xffffff);
+          m.roughness = 0.88;
+          m.envMapIntensity = 0.45;
+        } else {
+          m.map = bo.map;
+          if (m.color) m.color.copy(bo.color);
+          m.roughness = bo.roughness;
+          m.envMapIntensity = bo.envMapIntensity;
+        }
+        m.needsUpdate = true;
+      }
+    }
+  });
+}
 let b1Root = null;
 let b1Loading = null;
 let novaMixer = null;
@@ -1602,26 +1694,27 @@ function enhanceEgKinMaterials(root) {
         return phys;
       }
 
-      // Silky 3D hair ribbons (MK Hime Cut Hair) or alpha-card hair
+      // Silky 3D hair ribbons (MK Hime Cut Hair — Black or Coral-Pink) or alpha-card hair
       if (lower === "scalp" || lower.startsWith("hair") || lower.includes("hime")) {
         const isSolidRibbon = lower.includes("hime");
+        const isCoral = lower.includes("coral");
         const phys = new THREE.MeshPhysicalMaterial({
           name: m.name,
           map: m.map || null,
           normalMap: m.normalMap || null,
           color: new THREE.Color(0xffffff),
-          roughness: isSolidRibbon ? 0.50 : 0.56,
+          roughness: isSolidRibbon ? (isCoral ? 0.46 : 0.50) : 0.56,
           metalness: 0.02,
-          sheen: 0.24,
-          sheenRoughness: 0.55,
-          sheenColor: new THREE.Color(0x2a2320),
-          clearcoat: isSolidRibbon ? 0.10 : 0.06,
+          sheen: isCoral ? 0.30 : 0.24,
+          sheenRoughness: isCoral ? 0.48 : 0.55,
+          sheenColor: new THREE.Color(isCoral ? 0x7a4244 : 0x2a2320),
+          clearcoat: isSolidRibbon ? (isCoral ? 0.12 : 0.10) : 0.06,
           clearcoatRoughness: 0.42,
           side: THREE.DoubleSide,
           transparent: false,
           alphaTest: isSolidRibbon ? 0.0 : 0.16,
           depthWrite: true,
-          envMapIntensity: 0.30,
+          envMapIntensity: isCoral ? 0.34 : 0.30,
         });
         return phys;
       }
@@ -1645,7 +1738,7 @@ function enhanceEgKinMaterials(root) {
         m.needsUpdate = true;
         return m;
       }
-      if (lower.includes("shirt") || lower.includes("pants") || lower.includes("trim") || lower.includes("waistband")) {
+      if (lower.includes("shirt") || lower.includes("pants") || lower.includes("trim") || lower.includes("waistband") || lower.startsWith("bra_") || lower.startsWith("undies_")) {
         m.roughness = 0.82;
         m.envMapIntensity = 0.65;
         m.needsUpdate = true;
@@ -1687,8 +1780,8 @@ function setVrmBoneTarget(vrm, boneName, rx, ry, rz, dt, rate = 8) {
   node.rotation.set(cur.x, cur.y, cur.z);
 }
 
-function updateEgKinVrm(dt, elapsed) {
-  if (!egkinVrm || !egkinRoot || !egkinRoot.visible) return;
+function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
+  if (!vrmObj || !rootObj || !rootObj.visible) return;
   const anim = state.currentAnim || "Idle";
 
   // Natural relaxed standing baseline (VRM 1.0 normalized space: +Z forward, +Y up, +X left)
@@ -1781,11 +1874,11 @@ function updateEgKinVrm(dt, elapsed) {
   }
 
   for (const [bn, rot] of Object.entries(pose)) {
-    setVrmBoneTarget(egkinVrm, bn, rot[0], rot[1], rot[2], dt, 8.5);
+    setVrmBoneTarget(vrmObj, bn, rot[0], rot[1], rot[2], dt, 8.5);
   }
 
   // Facial expressions + natural auto-blinking
-  const em = egkinVrm.expressionManager;
+  const em = vrmObj.expressionManager;
   if (em) {
     vrmAnimState.blinkTimer -= dt;
     if (!vrmAnimState.isBlinking && vrmAnimState.blinkTimer <= 0) {
@@ -1814,7 +1907,7 @@ function updateEgKinVrm(dt, elapsed) {
     em.setValue("ou", isTalking ? Math.max(0, Math.sin(elapsed * 6.7 + 1.1) * 0.22) : 0);
   }
 
-  egkinVrm.update(dt);
+  vrmObj.update(dt);
 }
 
 async function ensureNovaB1Loaded() {
@@ -1828,7 +1921,7 @@ async function ensureNovaB1Loaded() {
         child.frustumCulled = false;
       }
     });
-    b1Root.visible = state.avatarId === "b1";
+    b1Root.visible = state.avatarId === "meshy_b1";
     novaRoot.add(b1Root);
 
     novaMixer = new THREE.AnimationMixer(b1Root);
@@ -1836,7 +1929,7 @@ async function ensureNovaB1Loaded() {
       const action = novaMixer.clipAction(clip);
       novaActions.set(clip.name, action);
     });
-    if (state.avatarId === "b1") {
+    if (state.avatarId === "meshy_b1") {
       if (novaActions.has(state.currentAnim)) playAnimation(state.currentAnim, true);
       else if (novaActions.has("Idle")) playAnimation("Idle", true);
     }
@@ -1846,18 +1939,54 @@ async function ensureNovaB1Loaded() {
   return b1Loading;
 }
 
+async function ensureEgKinBikiniLoaded() {
+  if (egkinBikiniRoot) return egkinBikiniRoot;
+  if (egkinBikiniLoading) return egkinBikiniLoading;
+  egkinBikiniLoading = vrmLoader.loadAsync("./assets/nova_egkin_bikini_hd.vrm").then((gltf) => {
+    state.loadedAssets.push("nova_egkin_bikini_hd.vrm");
+    egkinBikiniVrm = gltf.userData.vrm;
+    egkinBikiniRoot = egkinBikiniVrm ? egkinBikiniVrm.scene : gltf.scene;
+    enhanceEgKinMaterials(egkinBikiniRoot);
+    egkinBikiniRoot.visible = state.avatarId === "bra_bikini";
+    novaRoot.add(egkinBikiniRoot);
+    updateEgKinVrm(0.5, 0.0, egkinBikiniVrm, egkinBikiniRoot);
+    if (state.hologramMode) setHologramMode(true);
+    return egkinBikiniRoot;
+  });
+  return egkinBikiniLoading;
+}
+
 async function setAvatar(id) {
-  const target = id === "b1" ? "b1" : "egkin";
+  const alias = { egkin: "black_outfit", b1: "meshy_b1" };
+  const resolved = alias[id] || id;
+  const valid = ["black_outfit", "white_denim", "bra_bikini", "meshy_b1"];
+  const target = valid.includes(resolved) ? resolved : "black_outfit";
   state.avatarId = target;
-  if (target === "b1" && !b1Root) {
-    showXRToast?.("Loading Nova B1 (Meshy)...");
+
+  if (target === "meshy_b1" && !b1Root) {
+    showXRToast?.("Loading Nova — Meshy (B1 Original)...");
     await ensureNovaB1Loaded();
+  } else if (target === "bra_bikini" && !egkinBikiniRoot) {
+    showXRToast?.("Loading Nova — Bra + Bikini (EG Kin HD)...");
+    await ensureEgKinBikiniLoaded();
   }
-  if (egkinRoot) egkinRoot.visible = target === "egkin";
-  if (b1Root) b1Root.visible = target === "b1";
-  if (target === "b1" && novaActions.has(state.currentAnim)) {
+
+  if (target === "black_outfit" || target === "white_denim") {
+    applyEgKinOutfitVariant(target);
+  }
+
+  if (egkinRoot) egkinRoot.visible = (target === "black_outfit" || target === "white_denim");
+  if (egkinBikiniRoot) egkinBikiniRoot.visible = (target === "bra_bikini");
+  if (b1Root) b1Root.visible = (target === "meshy_b1");
+
+  if (target === "bra_bikini" && egkinBikiniVrm) {
+    updateEgKinVrm(0.1, clock.elapsedTime, egkinBikiniVrm, egkinBikiniRoot);
+  } else if ((target === "black_outfit" || target === "white_denim") && egkinVrm) {
+    updateEgKinVrm(0.1, clock.elapsedTime, egkinVrm, egkinRoot);
+  } else if (target === "meshy_b1" && novaActions.has(state.currentAnim)) {
     playAnimation(state.currentAnim, true);
   }
+
   setHologramMode(state.hologramMode);
   sync2DHUD();
   redrawCenterScreen();
@@ -2225,6 +2354,10 @@ function build2DHUD() {
     propWrap.appendChild(b);
   });
 
+  const avatarSel = document.getElementById("nova-avatar-select");
+  if (avatarSel) {
+    avatarSel.onchange = () => setAvatar(avatarSel.value);
+  }
   document.querySelectorAll("[data-avatar]").forEach((el) => {
     el.onclick = () => setAvatar(el.dataset.avatar);
   });
@@ -2256,6 +2389,10 @@ function sync2DHUD() {
   document.querySelectorAll("#anim-grid .chip").forEach((el) => {
     el.classList.toggle("active", el.dataset.anim === state.currentAnim);
   });
+  const avatarSel = document.getElementById("nova-avatar-select");
+  if (avatarSel && avatarSel.value !== state.avatarId) {
+    avatarSel.value = state.avatarId;
+  }
   document.querySelectorAll("[data-avatar]").forEach((el) => {
     el.classList.toggle("active", el.dataset.avatar === state.avatarId);
   });
@@ -2443,7 +2580,8 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   const elapsed = clock.elapsedTime;
 
-  if (state.avatarId === "egkin") updateEgKinVrm(dt, elapsed);
+  if (state.avatarId === "black_outfit" || state.avatarId === "white_denim") updateEgKinVrm(dt, elapsed, egkinVrm, egkinRoot);
+  else if (state.avatarId === "bra_bikini") updateEgKinVrm(dt, elapsed, egkinBikiniVrm, egkinBikiniRoot);
   else if (novaMixer) novaMixer.update(dt);
 
   // Scroll hologram scanlines

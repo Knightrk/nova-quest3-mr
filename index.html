@@ -344,6 +344,48 @@
     }
     #xr-toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+    /* Nova Avatar 4-option dropdown */
+    .avatar-select-wrap {
+      position: relative;
+      margin-bottom: 10px;
+    }
+    .avatar-select {
+      width: 100%;
+      appearance: none;
+      -webkit-appearance: none;
+      background: rgba(8, 22, 42, 0.88);
+      color: #eaffff;
+      border: 1px solid rgba(34, 230, 255, 0.55);
+      border-radius: 10px;
+      padding: 9px 32px 9px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+    }
+    .avatar-select:hover, .avatar-select:focus {
+      border-color: var(--cyan);
+      background: rgba(10, 30, 56, 0.96);
+      box-shadow: 0 0 14px rgba(34, 230, 255, 0.28);
+    }
+    .avatar-select option {
+      background: #071324;
+      color: #eaffff;
+      font-weight: 500;
+    }
+    .avatar-select-wrap::after {
+      content: "▾";
+      position: absolute;
+      right: 11px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--cyan);
+      font-size: 13px;
+      pointer-events: none;
+    }
+
     /* Room audio controls */
     .audio-row {
       display: flex;
@@ -451,9 +493,13 @@
 
   <div class="glass" id="hud-panel">
     <div class="section-title">Nova Avatar</div>
-    <div class="chip-row" id="avatar-row">
-      <button class="chip active" data-avatar="egkin">Nova: EG Kin HD</button>
-      <button class="chip" data-avatar="b1">Nova B1 (Meshy)</button>
+    <div class="avatar-select-wrap">
+      <select id="nova-avatar-select" class="avatar-select" aria-label="Select Nova Avatar Outfit">
+        <option value="black_outfit" selected>Nova — Black Outfit (EG Kin HD)</option>
+        <option value="white_denim">Nova — White &amp; Denim (EG Kin HD)</option>
+        <option value="bra_bikini">Nova — Bra + Bikini (EG Kin HD)</option>
+        <option value="meshy_b1">Nova — Meshy (B1 Original)</option>
+      </select>
     </div>
 
     <div class="section-title">Nova Animations (<span id="anim-count">0</span>)</div>
