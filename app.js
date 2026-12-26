@@ -4,6 +4,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
+import { VRMLoaderPlugin } from "@pixiv/three-vrm";
 
 // ---------- Configuration ----------
 const ANIM_LABELS = {
@@ -73,6 +74,7 @@ const PROP_CATEGORIES = [
 const state = {
   xrSupported: false,
   inXR: false,
+  avatarId: "egkin", // "egkin" (Daz Genesis 9 HD VRM) | "b1" (Meshy GLB)
   hologramMode: false,
   droneOrbit: false,
   sceneMode: "full", // "full" | "desk" | "props"
@@ -1533,12 +1535,319 @@ function redrawRightScreen() {
 
 // ---------- Asset Loading ----------
 const loader = new GLTFLoader();
+const vrmLoader = new GLTFLoader();
+vrmLoader.register((parser) => new VRMLoaderPlugin(parser));
+
+const ALL_ANIM_KEYS = Object.keys(ANIM_LABELS);
 let novaRoot = null;
+let egkinVrm = null;
+let egkinRoot = null;
+let b1Root = null;
+let b1Loading = null;
 let novaMixer = null;
 const novaActions = new Map();
 let activeAction = null;
 let droneRoot = null;
 const propNodes = {};
+
+function enhanceEgKinMaterials(root) {
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+    child.frustumCulled = false;
+
+    const processMat = (m) => {
+      if (!m) return m;
+      const name = (m.name || "").trim();
+      const lower = name.toLowerCase();
+
+      // Realistic glossy wet-cornea eyes
+      if (lower.startsWith("eye ") || lower.startsWith("eye_")) {
+        const phys = new THREE.MeshPhysicalMaterial({
+          name: m.name,
+          map: m.map || null,
+          normalMap: m.normalMap || null,
+          color: new THREE.Color(0xdcd8d4),
+          roughness: 0.06,
+          metalness: 0.0,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
+          ior: 1.45,
+          reflectivity: 1.0,
+          envMapIntensity: 0.85,
+        });
+        return phys;
+      }
+
+      // Photorealistic warm PBR skin with subtle sheen
+      if (lower === "head" || lower === "body" || lower === "arms" || lower === "legs") {
+        const phys = new THREE.MeshPhysicalMaterial({
+          name: m.name,
+          map: m.map || null,
+          normalMap: m.normalMap || null,
+          normalScale: new THREE.Vector2(0.85, 0.85),
+          roughnessMap: m.roughnessMap || null,
+          color: new THREE.Color(0xe8c4b2),
+          roughness: 0.66,
+          metalness: 0.0,
+          sheen: 0.22,
+          sheenRoughness: 0.7,
+          sheenColor: new THREE.Color(0xf0b299),
+          clearcoat: 0.05,
+          clearcoatRoughness: 0.52,
+          envMapIntensity: 0.38,
+        });
+        return phys;
+      }
+
+      // Alpha-card hair: cutout depthWrite avoids WebGL transparency sorting glitches
+      if (lower === "scalp" || lower.startsWith("hair")) {
+        m.transparent = false;
+        m.alphaTest = 0.16;
+        m.depthWrite = true;
+        m.side = THREE.DoubleSide;
+        m.roughness = 0.58;
+        m.metalness = 0.03;
+        m.envMapIntensity = 0.48;
+        m.needsUpdate = true;
+        return m;
+      }
+
+      // Crisp dark eyelashes
+      if (lower.startsWith("eyelash")) {
+        m.transparent = false;
+        m.alphaTest = 0.26;
+        m.depthWrite = true;
+        m.side = THREE.DoubleSide;
+        m.roughness = 0.72;
+        m.needsUpdate = true;
+        return m;
+      }
+
+      // Eyebrows & clothing
+      if (lower === "layer1" || lower === "layer2") {
+        m.roughness = 0.75;
+        m.needsUpdate = true;
+        return m;
+      }
+      if (lower.includes("shirt") || lower.includes("pants") || lower.includes("trim") || lower.includes("waistband")) {
+        m.roughness = 0.82;
+        m.envMapIntensity = 0.65;
+        m.needsUpdate = true;
+        return m;
+      }
+      return m;
+    };
+
+    if (Array.isArray(child.material)) {
+      child.material = child.material.map(processMat);
+    } else {
+      child.material = processMat(child.material);
+    }
+    child.userData.origMaterial = child.material;
+  });
+}
+
+// Smooth VRM 1.0 procedural humanoid animation + auto-blink + expressions
+const vrmAnimState = {
+  blinkTimer: 2.2,
+  blinkPhase: 0,
+  isBlinking: false,
+  boneEulers: new Map(),
+};
+
+function setVrmBoneTarget(vrm, boneName, rx, ry, rz, dt, rate = 8) {
+  const node = vrm.humanoid?.getNormalizedBoneNode(boneName);
+  if (!node) return;
+  let cur = vrmAnimState.boneEulers.get(boneName);
+  if (!cur) {
+    cur = { x: rx, y: ry, z: rz };
+    vrmAnimState.boneEulers.set(boneName, cur);
+  } else {
+    const t = 1 - Math.exp(-rate * dt);
+    cur.x += (rx - cur.x) * t;
+    cur.y += (ry - cur.y) * t;
+    cur.z += (rz - cur.z) * t;
+  }
+  node.rotation.set(cur.x, cur.y, cur.z);
+}
+
+function updateEgKinVrm(dt, elapsed) {
+  if (!egkinVrm || !egkinRoot || !egkinRoot.visible) return;
+  const anim = state.currentAnim || "Idle";
+
+  // Natural relaxed standing baseline (VRM 1.0 normalized space: +Z forward, +Y up, +X left)
+  const breath = Math.sin(elapsed * 1.9);
+  const sway = Math.sin(elapsed * 0.85);
+
+  const pose = {
+    hips: [0, sway * 0.025, sway * 0.015],
+    spine: [breath * 0.018, 0, -sway * 0.012],
+    chest: [breath * 0.022, sway * 0.02, 0],
+    neck: [Math.sin(elapsed * 0.65) * 0.03, Math.sin(elapsed * 0.45) * 0.055, 0],
+    head: [Math.sin(elapsed * 0.7 + 0.5) * 0.025, Math.sin(elapsed * 0.5) * 0.06, Math.sin(elapsed * 0.4) * 0.02],
+    leftShoulder: [0, 0, -0.05],
+    rightShoulder: [0, 0, 0.05],
+    leftUpperArm: [0.05, 0.04, -1.36 + breath * 0.02],
+    rightUpperArm: [0.05, -0.04, 1.36 - breath * 0.02],
+    leftLowerArm: [0, -0.22, -0.06],
+    rightLowerArm: [0, 0.22, 0.06],
+    leftHand: [0, 0, -0.04],
+    rightHand: [0, 0, 0.04],
+    leftUpperLeg: [0.02, 0.03, -0.025],
+    rightUpperLeg: [-0.02, -0.03, 0.025],
+    leftLowerLeg: [-0.03, 0, 0],
+    rightLowerLeg: [-0.03, 0, 0],
+  };
+
+  if (anim === "Wave") {
+    const w = Math.sin(elapsed * 6.5);
+    pose.rightShoulder = [0, 0, -0.15];
+    pose.rightUpperArm = [-0.25, 0.15, -0.65];
+    pose.rightLowerArm = [0.2, 0.35, -0.95 + w * 0.35];
+    pose.rightHand = [0, 0, w * 0.22];
+    pose.head = [-0.03, -0.08, 0.06 + w * 0.03];
+    pose.chest = [0.02, -0.05, 0.03];
+  } else if (anim.startsWith("Talk")) {
+    const g1 = Math.sin(elapsed * 3.4);
+    const g2 = Math.cos(elapsed * 2.7);
+    const intensity = anim === "TalkPassionate" ? 1.35 : 1.0;
+    const useL = anim !== "TalkRightHand";
+    const useR = anim !== "TalkLeftHand";
+    if (useL) {
+      pose.leftUpperArm = [-0.35 - g1 * 0.14 * intensity, 0.2, -0.95 + g2 * 0.12];
+      pose.leftLowerArm = [0.15, -0.85 - g1 * 0.25 * intensity, 0.15];
+    }
+    if (useR) {
+      pose.rightUpperArm = [-0.35 + g2 * 0.14 * intensity, -0.2, 0.95 - g1 * 0.12];
+      pose.rightLowerArm = [0.15, 0.85 + g2 * 0.25 * intensity, -0.15];
+    }
+    pose.head = [Math.sin(elapsed * 2.6) * 0.07, Math.sin(elapsed * 1.4) * 0.12, g1 * 0.04];
+    pose.chest = [0.04, g2 * 0.05, 0];
+  } else if (anim === "Walk" || anim === "HotWalk" || anim === "ThoughtfulWalk") {
+    const spd = anim === "HotWalk" ? 5.2 : anim === "ThoughtfulWalk" ? 3.2 : 4.4;
+    const s = Math.sin(elapsed * spd);
+    const c = Math.cos(elapsed * spd);
+    const hipSwing = anim === "HotWalk" ? 0.11 : 0.05;
+    pose.hips = [0, s * hipSwing, s * hipSwing * 0.6];
+    pose.chest = [anim === "ThoughtfulWalk" ? 0.06 : 0.02, -s * 0.08, -s * 0.03];
+    pose.leftUpperLeg = [s * 0.34, 0, -0.02];
+    pose.rightUpperLeg = [-s * 0.34, 0, 0.02];
+    pose.leftLowerLeg = [Math.max(0, -c) * 0.55 + 0.06, 0, 0];
+    pose.rightLowerLeg = [Math.max(0, c) * 0.55 + 0.06, 0, 0];
+    pose.leftUpperArm = [-s * 0.28, 0.05, -1.2];
+    pose.rightUpperArm = [s * 0.28, -0.05, 1.2];
+    pose.leftLowerArm = [0, -0.28 - Math.max(0, -s) * 0.2, 0];
+    pose.rightLowerArm = [0, 0.28 + Math.max(0, s) * 0.2, 0];
+  } else if (anim === "StandClap") {
+    const cl = Math.abs(Math.sin(elapsed * 7.5));
+    pose.leftUpperArm = [-0.52, 0.38 - cl * 0.14, -0.82];
+    pose.rightUpperArm = [-0.52, -0.38 + cl * 0.14, 0.82];
+    pose.leftLowerArm = [0.1, -1.15 + cl * 0.25, 0.2];
+    pose.rightLowerArm = [0.1, 1.15 - cl * 0.25, -0.2];
+    pose.chest = [0.03 + cl * 0.03, 0, 0];
+    pose.head = [cl * 0.05, Math.sin(elapsed * 2.0) * 0.08, 0];
+  } else if (anim.includes("Dance")) {
+    const bpm = anim === "HipHopDance" ? 5.8 : anim === "BoomDance" ? 6.8 : 5.0;
+    const b1 = Math.sin(elapsed * bpm);
+    const b2 = Math.cos(elapsed * bpm * 0.5);
+    pose.hips = [Math.abs(b1) * 0.06, b2 * 0.18, b1 * 0.1];
+    pose.spine = [-b1 * 0.05, -b2 * 0.1, -b1 * 0.06];
+    pose.chest = [0.05 + b1 * 0.06, b2 * 0.14, b1 * 0.08];
+    pose.head = [b1 * 0.08, b2 * 0.15, b1 * 0.07];
+    pose.leftUpperArm = [-0.4 + b1 * 0.45, 0.25, -0.75 + b2 * 0.45];
+    pose.rightUpperArm = [-0.4 - b1 * 0.45, -0.25, 0.75 + b2 * 0.45];
+    pose.leftLowerArm = [0.15, -0.8 - b2 * 0.45, 0.2];
+    pose.rightLowerArm = [0.15, 0.8 + b2 * 0.45, -0.2];
+    pose.leftUpperLeg = [b1 * 0.18, 0.05, -0.06];
+    pose.rightUpperLeg = [-b1 * 0.18, -0.05, 0.06];
+    pose.leftLowerLeg = [Math.abs(b1) * 0.22 + 0.05, 0, 0];
+    pose.rightLowerLeg = [Math.abs(b2) * 0.22 + 0.05, 0, 0];
+  }
+
+  for (const [bn, rot] of Object.entries(pose)) {
+    setVrmBoneTarget(egkinVrm, bn, rot[0], rot[1], rot[2], dt, 8.5);
+  }
+
+  // Facial expressions + natural auto-blinking
+  const em = egkinVrm.expressionManager;
+  if (em) {
+    vrmAnimState.blinkTimer -= dt;
+    if (!vrmAnimState.isBlinking && vrmAnimState.blinkTimer <= 0) {
+      vrmAnimState.isBlinking = true;
+      vrmAnimState.blinkPhase = 0;
+    }
+    let blinkVal = 0;
+    if (vrmAnimState.isBlinking) {
+      vrmAnimState.blinkPhase += dt / 0.15;
+      if (vrmAnimState.blinkPhase >= 1) {
+        vrmAnimState.isBlinking = false;
+        vrmAnimState.blinkTimer = 2.6 + Math.random() * 3.0;
+        blinkVal = 0;
+      } else {
+        blinkVal = Math.sin(vrmAnimState.blinkPhase * Math.PI);
+      }
+    }
+    em.setValue("blink", blinkVal);
+
+    const isTalking = anim.startsWith("Talk");
+    const isHappy = anim === "Wave" || anim === "StandClap" || anim.includes("Dance");
+    em.setValue("happy", isHappy ? 0.42 : 0.0);
+    em.setValue("smile_soft", isHappy ? 0.28 : 0.22);
+    em.setValue("aa", isTalking ? Math.max(0, Math.sin(elapsed * 11.5) * 0.45) : 0);
+    em.setValue("ih", isTalking ? Math.max(0, Math.cos(elapsed * 8.3) * 0.28) : 0);
+    em.setValue("ou", isTalking ? Math.max(0, Math.sin(elapsed * 6.7 + 1.1) * 0.22) : 0);
+  }
+
+  egkinVrm.update(dt);
+}
+
+async function ensureNovaB1Loaded() {
+  if (b1Root) return b1Root;
+  if (b1Loading) return b1Loading;
+  b1Loading = loadGLB("./assets/nova_b1_mr.glb", "nova_b1_mr.glb").then((novaGltf) => {
+    b1Root = novaGltf.scene;
+    b1Root.traverse((child) => {
+      if (child.isMesh) {
+        child.userData.origMaterial = child.material;
+        child.frustumCulled = false;
+      }
+    });
+    b1Root.visible = state.avatarId === "b1";
+    novaRoot.add(b1Root);
+
+    novaMixer = new THREE.AnimationMixer(b1Root);
+    novaGltf.animations.forEach((clip) => {
+      const action = novaMixer.clipAction(clip);
+      novaActions.set(clip.name, action);
+    });
+    if (state.avatarId === "b1") {
+      if (novaActions.has(state.currentAnim)) playAnimation(state.currentAnim, true);
+      else if (novaActions.has("Idle")) playAnimation("Idle", true);
+    }
+    if (state.hologramMode) setHologramMode(true);
+    return b1Root;
+  });
+  return b1Loading;
+}
+
+async function setAvatar(id) {
+  const target = id === "b1" ? "b1" : "egkin";
+  state.avatarId = target;
+  if (target === "b1" && !b1Root) {
+    showXRToast?.("Loading Nova B1 (Meshy)...");
+    await ensureNovaB1Loaded();
+  }
+  if (egkinRoot) egkinRoot.visible = target === "egkin";
+  if (b1Root) b1Root.visible = target === "b1";
+  if (target === "b1" && novaActions.has(state.currentAnim)) {
+    playAnimation(state.currentAnim, true);
+  }
+  setHologramMode(state.hologramMode);
+  sync2DHUD();
+  redrawCenterScreen();
+}
 
 async function loadGLB(url, tag) {
   const gltf = await loader.loadAsync(url);
@@ -1555,34 +1864,34 @@ async function loadGLB(url, tag) {
 async function initAssets() {
   const loaderSub = document.getElementById("loader-sub");
 
-  // 1. Load Nova B1 + all 14 animations
-  loaderSub.textContent = "Loading Nova B1 rigged character & 14 animations...";
-  const novaGltf = await loadGLB("./assets/nova_b1_mr.glb", "nova_b1_mr.glb");
-  novaRoot = novaGltf.scene;
-  // Place Nova standing cleanly on top of the Floor AI Projection Pad (top surface ~0.16m)
+  // 1. Load EG Kin HD (Daz Genesis 9 VRM) as default Nova avatar
+  loaderSub.textContent = "Loading Nova (EG Kin HD) photorealistic avatar...";
+  novaRoot = new THREE.Group();
+  novaRoot.name = "nova_avatar_group";
+  // Place Nova standing cleanly on top of the Floor AI Projection Pad
   novaRoot.position.set(0, 0.16, -2.52);
   novaRoot.rotation.y = 0;
-
-  novaRoot.traverse((child) => {
-    if (child.isMesh) {
-      child.userData.origMaterial = child.material;
-      child.frustumCulled = false;
-    }
-  });
   roomRoot.add(novaRoot);
 
-  novaMixer = new THREE.AnimationMixer(novaRoot);
-  novaGltf.animations.forEach((clip) => {
-    const action = novaMixer.clipAction(clip);
-    novaActions.set(clip.name, action);
-  });
-  state.animNames = Array.from(novaActions.keys());
+  // Subtle studio face key + soft fill lights attached to Nova so HD skin & glossy eyes pop naturally
+  const faceKey = new THREE.PointLight(0xffe4cc, 0.28, 3.0, 2.0);
+  faceKey.position.set(0.55, 1.78, 1.05);
+  novaRoot.add(faceKey);
+  const faceFill = new THREE.PointLight(0xcfe4ff, 0.14, 2.6, 2.0);
+  faceFill.position.set(-0.55, 1.56, 0.92);
+  novaRoot.add(faceFill);
 
-  if (novaActions.has("Idle")) {
-    playAnimation("Idle", true);
-  } else if (state.animNames.length > 0) {
-    playAnimation(state.animNames[0], true);
-  }
+  const egkinGltf = await vrmLoader.loadAsync("./assets/nova_egkin_hd.vrm");
+  state.loadedAssets.push("nova_egkin_hd.vrm");
+  egkinVrm = egkinGltf.userData.vrm;
+  egkinRoot = egkinVrm ? egkinVrm.scene : egkinGltf.scene;
+  enhanceEgKinMaterials(egkinRoot);
+  novaRoot.add(egkinRoot);
+
+  state.animNames = [...ALL_ANIM_KEYS];
+  state.currentAnim = "Idle";
+  // Run one initial pose step so EG Kin starts in a natural relaxed posture (never T-pose)
+  updateEgKinVrm(0.5, 0.0);
 
   // 2. Load AI Companion Drone (clean-back copy)
   loaderSub.textContent = "Loading AI Companion Drone & Command Centre props...";
@@ -1683,20 +1992,22 @@ async function initAssets() {
 
 // ---------- Actions & Controls ----------
 function playAnimation(name, immediate = false) {
-  const next = novaActions.get(name);
-  if (!next) return;
-  if (activeAction && activeAction !== next) {
-    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
-    if (immediate) {
-      activeAction.stop();
-    } else {
-      activeAction.crossFadeTo(next, 0.35, true);
-    }
-  } else {
-    next.reset().play();
-  }
-  activeAction = next;
+  if (!state.animNames.includes(name) && !novaActions.has(name)) return;
   state.currentAnim = name;
+  const next = novaActions.get(name);
+  if (next) {
+    if (activeAction && activeAction !== next) {
+      next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+      if (immediate) {
+        activeAction.stop();
+      } else {
+        activeAction.crossFadeTo(next, 0.35, true);
+      }
+    } else {
+      next.reset().play();
+    }
+    activeAction = next;
+  }
   sync2DHUD();
   redrawCenterScreen();
 }
@@ -1704,7 +2015,7 @@ function playAnimation(name, immediate = false) {
 const danceList = ["AllNightDance", "BoomDance", "HipHopDance", "RhythmicDance"];
 let danceIdx = 0;
 function cycleDance() {
-  const avail = danceList.filter((d) => novaActions.has(d));
+  const avail = danceList.filter((d) => state.animNames.includes(d));
   if (!avail.length) return;
   const pick = avail[danceIdx % avail.length];
   danceIdx++;
@@ -1900,6 +2211,9 @@ function build2DHUD() {
     propWrap.appendChild(b);
   });
 
+  document.querySelectorAll("[data-avatar]").forEach((el) => {
+    el.onclick = () => setAvatar(el.dataset.avatar);
+  });
   document.querySelectorAll("[data-scene]").forEach((el) => {
     el.onclick = () => setSceneMode(el.dataset.scene);
   });
@@ -1927,6 +2241,9 @@ function build2DHUD() {
 function sync2DHUD() {
   document.querySelectorAll("#anim-grid .chip").forEach((el) => {
     el.classList.toggle("active", el.dataset.anim === state.currentAnim);
+  });
+  document.querySelectorAll("[data-avatar]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.avatar === state.avatarId);
   });
   document.querySelectorAll("[data-scene]").forEach((el) => {
     el.classList.toggle("active", el.dataset.scene === state.sceneMode);
@@ -2112,7 +2429,8 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   const elapsed = clock.elapsedTime;
 
-  if (novaMixer) novaMixer.update(dt);
+  if (state.avatarId === "egkin") updateEgKinVrm(dt, elapsed);
+  else if (novaMixer) novaMixer.update(dt);
 
   // Scroll hologram scanlines
   if (state.hologramMode) {
@@ -3304,7 +3622,9 @@ window.__NOVA_MR__ = {
   outsideCity,
   roomRoot,
   propNodes,
+  setAvatar,
   get nova() { return novaRoot; },
+  get egkinVrm() { return egkinVrm; },
   setCameraView(pos, target) {
     camera.position.set(...pos);
     controls.target.set(...target);

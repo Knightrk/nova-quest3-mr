@@ -412,7 +412,8 @@
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+        "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.4.2/lib/three-vrm.module.min.js"
       }
     }
   </script>
@@ -449,7 +450,13 @@
   <div id="xr-toast" role="status" aria-live="polite"></div>
 
   <div class="glass" id="hud-panel">
-    <div class="section-title">Nova B1 Animations (<span id="anim-count">0</span>)</div>
+    <div class="section-title">Nova Avatar</div>
+    <div class="chip-row" id="avatar-row">
+      <button class="chip active" data-avatar="egkin">Nova: EG Kin HD</button>
+      <button class="chip" data-avatar="b1">Nova B1 (Meshy)</button>
+    </div>
+
+    <div class="section-title">Nova Animations (<span id="anim-count">0</span>)</div>
     <div class="chip-grid" id="anim-grid"></div>
 
     <div class="section-title">Visual &amp; Scene Mode</div>
