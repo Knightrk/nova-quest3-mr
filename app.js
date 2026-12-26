@@ -3,6 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFactory.js";
+import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 
 // ---------- Configuration ----------
 const ANIM_LABELS = {
@@ -1524,7 +1525,9 @@ function redrawRightScreen() {
     const y = 214 + row * 56;
     rightScreen.addButton(x, y, 282, 46, `${c.label}: ${state.catVisible[c.key] ? "ON" : "OFF"}`, state.catVisible[c.key], () => toggleCategory(c.key));
   });
-  rightScreen.addButton(28, 330, 580, 46, state.roomWalls ? "Room Walls: ON" : "Room Walls: OFF", state.roomWalls, () => setRoomWalls(!state.roomWalls));
+  rightScreen.addButton(28, 330, 580, 42, state.roomWalls ? "Room Walls: ON" : "Room Walls: OFF", state.roomWalls, () => setRoomWalls(!state.roomWalls));
+  rightScreen.addButton(28, 380, 282, 42, "Reset Layout", false, () => resetLayout());
+  rightScreen.addButton(324, 380, 284, 42, state.locomotion ? "Locomotion: ON" : "Locomotion: OFF", state.locomotion, () => setLocomotion(!state.locomotion));
   rightScreen.endDraw();
 }
 
@@ -1667,6 +1670,7 @@ async function initAssets() {
     }
   }
 
+  registerAllGrabbables();
   build2DHUD();
   applySceneMode();
   redrawCenterScreen();
@@ -1778,6 +1782,8 @@ function setScalePreset(preset) {
     roomRoot.position.z = -0.35;
   }
   roomRoot.position.y = state.floorOffset;
+  layoutBase.position.copy(roomRoot.position);
+  layoutBase.rotY = roomRoot.rotation.y;
   sync2DHUD();
   redrawCenterScreen();
   redrawRightScreen();
@@ -1786,6 +1792,7 @@ function setScalePreset(preset) {
 function adjustFloor(delta) {
   state.floorOffset = Math.max(-0.5, Math.min(1.2, state.floorOffset + delta));
   roomRoot.position.y = state.floorOffset;
+  layoutBase.position.y = state.floorOffset;
   redrawRightScreen();
 }
 
@@ -1798,12 +1805,16 @@ function recenterRoom() {
     const yaw = Math.atan2(-dir.x, -dir.z);
     roomRoot.position.set(xrCam.position.x, state.floorOffset, xrCam.position.z);
     roomRoot.rotation.y = yaw;
+    layoutBase.position.copy(roomRoot.position);
+    layoutBase.rotY = roomRoot.rotation.y;
   } else {
     roomRoot.position.set(0, state.floorOffset, 0);
     roomRoot.rotation.y = 0;
     camera.position.set(0.0, 1.56, 1.55);
     controls.target.set(0, 1.08, -1.65);
     controls.update();
+    layoutBase.position.copy(roomRoot.position);
+    layoutBase.rotY = roomRoot.rotation.y;
   }
 }
 
@@ -1904,6 +1915,8 @@ function build2DHUD() {
   document.getElementById("btn-floor-down").onclick = () => adjustFloor(-0.05);
   document.getElementById("btn-room-walls").onclick = () => setRoomWalls(!state.roomWalls);
   document.getElementById("btn-room-top").onclick = () => setRoomWalls(!state.roomWalls);
+  document.getElementById("btn-reset-layout").onclick = () => resetLayout();
+  document.getElementById("btn-locomotion").onclick = () => setLocomotion(!state.locomotion);
 
   const hudPanel = document.getElementById("hud-panel");
   document.getElementById("btn-toggle-hud").onclick = () => hudPanel.classList.toggle("collapsed");
@@ -1942,6 +1955,11 @@ function sync2DHUD() {
     rw.classList.toggle("active", !!state.roomWalls);
     rw.textContent = state.roomWalls ? "Room Walls: ON" : "Room Walls: OFF";
   }
+  const loco = document.getElementById("btn-locomotion");
+  if (loco) {
+    loco.classList.toggle("active", !!state.locomotion);
+    loco.textContent = state.locomotion ? "Locomotion: ON" : "Locomotion: OFF";
+  }
   const rt = document.getElementById("btn-room-top");
   if (rt) {
     rt.classList.toggle("active", !!state.roomWalls);
@@ -1953,6 +1971,8 @@ function sync2DHUD() {
 const raycaster = new THREE.Raycaster();
 const tempMatrix = new THREE.Matrix4();
 const controllerFactory = new XRControllerModelFactory();
+const xrControllers = [];
+const xrHands = [];
 
 function setupXRControllers() {
   for (let i = 0; i < 2; i++) {
@@ -1962,9 +1982,22 @@ function setupXRControllers() {
       new THREE.Vector3(0, 0, -4),
     ]);
     const lineMat = new THREE.LineBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.75 });
-    ctrl.add(new THREE.Line(lineGeo, lineMat));
+    const laser = new THREE.Line(lineGeo, lineMat);
+    ctrl.add(laser);
+    ctrl.userData.laser = laser;
     ctrl.addEventListener("selectstart", () => handleXRSelect(ctrl));
+    ctrl.addEventListener("squeezestart", () => onSqueezeStart(ctrl));
+    ctrl.addEventListener("squeezeend", () => onSqueezeEnd(ctrl));
+    ctrl.addEventListener("connected", (e) => {
+      ctrl.userData.inputSource = e.data;
+      ctrl.userData.handedness = e.data.handedness;
+    });
+    ctrl.addEventListener("disconnected", () => {
+      ctrl.userData.inputSource = null;
+      onSqueezeEnd(ctrl);
+    });
     scene.add(ctrl);
+    xrControllers.push(ctrl);
 
     const grip = renderer.xr.getControllerGrip(i);
     grip.add(controllerFactory.createControllerModel(grip));
@@ -1972,6 +2005,7 @@ function setupXRControllers() {
   }
 }
 setupXRControllers();
+setupXRHands();
 
 function handleXRSelect(controller) {
   tempMatrix.identity().extractRotation(controller.matrixWorld);
@@ -2027,9 +2061,18 @@ btnEnterXR.onclick = async () => {
     return;
   }
   try {
-    const session = await navigator.xr.requestSession("immersive-ar", {
-      optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking", "hit-test"],
-    });
+    let session;
+    try {
+      session = await navigator.xr.requestSession("immersive-ar", {
+        optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking", "dom-overlay", "hit-test"],
+        domOverlay: { root: document.body },
+      });
+    } catch (overlayErr) {
+      // dom-overlay unsupported or rejected: retry without it so Quest 3 session start never fails because of it
+      session = await navigator.xr.requestSession("immersive-ar", {
+        optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking", "hit-test"],
+      });
+    }
     currentXRSession = session;
     session.addEventListener("end", () => {
       currentXRSession = null;
@@ -2078,7 +2121,9 @@ renderer.setAnimationLoop(() => {
 
   // AI Companion Drone hover / orbit
   if (droneRoot) {
-    if (state.droneOrbit) {
+    if (isHeld("drone") || movedProps.has("drone")) {
+      // user placed the drone: keep it where it was left
+    } else if (state.droneOrbit) {
       const ang = elapsed * 0.55;
       droneRoot.position.x = Math.cos(ang) * 1.45;
       droneRoot.position.z = -1.95 + Math.sin(ang) * 1.05;
@@ -2098,9 +2143,9 @@ renderer.setAnimationLoop(() => {
 
   // Onyx Core gentle rotation & float above pedestal
   const core = propNodes.onyxCore;
-  if (core && core.visible) {
+  if (core && core.visible && !isHeld("onyxCore")) {
     core.rotation.y = elapsed * 0.65;
-    core.position.y = 1.32 + Math.sin(elapsed * 1.8) * 0.035;
+    if (!movedProps.has("onyxCore")) core.position.y = 1.32 + Math.sin(elapsed * 1.8) * 0.035;
   }
 
   // Periodic HUD canvas refresh (~8 Hz)
@@ -2122,6 +2167,8 @@ renderer.setAnimationLoop(() => {
     frameCount = 0;
     lastFpsTime = now;
   }
+
+  updateXRInteractions(dt);
 
   if (!state.inXR) {
     controls.update();
@@ -2543,6 +2590,689 @@ if (!SpeechRec) {
   if (hint) hint.textContent = "Voice commands need Chrome, Edge, or the Quest 3 browser (Speech Recognition not available here).";
 }
 
+
+// ---------- Quest 3 XR Interaction Batch: Grab & Move, Locomotion, Hand Tracking ----------
+const propInitialTransforms = {}; // key -> { position: Vector3, quaternion: Quaternion }
+const grabbableMeshes = [];
+const grabbableRoots = {}; // key -> Object3D
+const movedProps = new Set();
+const layoutBase = { position: new THREE.Vector3(0, 0, 0), rotY: 0 };
+state.locomotion = true;
+
+function registerGrabbable(key, node) {
+  if (!node) return;
+  grabbableRoots[key] = node;
+  propInitialTransforms[key] = { position: node.position.clone(), quaternion: node.quaternion.clone() };
+  node.userData.grabbablePropKey = key;
+  node.traverse((child) => {
+    if (child.isMesh) {
+      child.userData.grabbablePropKey = key;
+      grabbableMeshes.push(child);
+    }
+  });
+}
+
+function registerAllGrabbables() {
+  PROP_DEFS.forEach((def) => registerGrabbable(def.key, propNodes[def.key]));
+  registerGrabbable("drone", droneRoot);
+  registerGrabbable("nova", novaRoot);
+  layoutBase.position.copy(roomRoot.position);
+  layoutBase.rotY = roomRoot.rotation.y;
+}
+
+function propLabel(key) {
+  if (key === "drone") return "AI Companion Drone";
+  if (key === "nova") return "Nova";
+  const def = PROP_DEFS.find((d) => d.key === key);
+  return def ? def.label : key;
+}
+
+function isChainVisible(obj) {
+  let o = obj;
+  while (o) {
+    if (!o.visible) return false;
+    o = o.parent;
+  }
+  return true;
+}
+
+function getPropPos(key) {
+  const node = grabbableRoots[key];
+  if (!node) return null;
+  return { x: node.position.x, y: node.position.y, z: node.position.z };
+}
+
+// Status toast (also used as XR HUD hint)
+const xrToast = document.getElementById("xr-toast");
+let xrToastTimer = null;
+function showXRToast(text, ms = 1800) {
+  if (!xrToast) return;
+  xrToast.textContent = text;
+  xrToast.classList.add("show");
+  clearTimeout(xrToastTimer);
+  if (ms > 0) xrToastTimer = setTimeout(() => xrToast.classList.remove("show"), ms);
+}
+
+// Highlight box
+const highlightBox = new THREE.BoxHelper(new THREE.Object3D(), 0x5af2ff);
+highlightBox.material.transparent = true;
+highlightBox.material.opacity = 0.85;
+highlightBox.material.depthTest = false;
+highlightBox.renderOrder = 10;
+highlightBox.visible = false;
+scene.add(highlightBox);
+let highlightKey = null;
+function setHighlight(key) {
+  highlightKey = key;
+  const node = key ? grabbableRoots[key] : null;
+  if (!node || !isChainVisible(node)) {
+    highlightBox.visible = false;
+    return;
+  }
+  highlightBox.setFromObject(node);
+  highlightBox.visible = true;
+}
+
+// Grab state: one grab per input source
+const grabs = new Map(); // sourceId -> grab record
+const heldKeys = new Set();
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _q1 = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _q3 = new THREE.Quaternion();
+const _m1 = new THREE.Matrix4();
+const _e1 = new THREE.Euler();
+
+function worldYawOf(obj) {
+  obj.getWorldQuaternion(_q1);
+  _v1.set(0, 0, -1).applyQuaternion(_q1);
+  return Math.atan2(_v1.x, _v1.z);
+}
+
+function beginGrab(sourceId, key, sourceObj, hitWorldPoint) {
+  const node = grabbableRoots[key];
+  if (!node || heldKeys.has(key) || grabs.has(sourceId)) return false;
+  node.updateWorldMatrix(true, false);
+  sourceObj.updateWorldMatrix(true, false);
+  const propWorld = node.getWorldPosition(new THREE.Vector3());
+  const srcInv = new THREE.Matrix4().copy(sourceObj.matrixWorld).invert();
+  const anchor = hitWorldPoint ? hitWorldPoint.clone() : propWorld.clone();
+  const rec = {
+    key,
+    sourceObj,
+    anchorLocal: anchor.clone().applyMatrix4(srcInv), // anchor point in source local space
+    propOffsetWorld: propWorld.clone().sub(anchor), // prop origin relative to anchor (world, rotated with source)
+    srcQuat0: sourceObj.getWorldQuaternion(new THREE.Quaternion()),
+    propWorldQuat0: node.getWorldQuaternion(new THREE.Quaternion()),
+    anchorWorld0: anchor.clone(),
+  };
+  // If grabbed from a distance (ray), keep the prop where it is: offset already stored.
+  grabs.set(sourceId, rec);
+  heldKeys.add(key);
+  setHighlight(key);
+  showXRToast("Moving: " + propLabel(key), 1600);
+  return true;
+}
+
+function updateGrabs(dt) {
+  grabs.forEach((rec) => {
+    const node = grabbableRoots[rec.key];
+    if (!node) return;
+    const src = rec.sourceObj;
+    src.updateWorldMatrix(true, false);
+    const anchorNow = rec.anchorLocal.clone().applyMatrix4(src.matrixWorld);
+    const srcQuatNow = src.getWorldQuaternion(new THREE.Quaternion());
+    const delta = srcQuatNow.clone().multiply(rec.srcQuat0.clone().invert());
+    // yaw-only delta keeps props upright
+    _v1.set(0, 0, -1).applyQuaternion(delta);
+    const yawDelta = Math.atan2(_v1.x, _v1.z);
+    const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawDelta);
+    const offset = rec.propOffsetWorld.clone().applyQuaternion(yawQ);
+    const desiredWorld = anchorNow.add(offset);
+    const desiredWorldQuat = yawQ.clone().multiply(rec.propWorldQuat0);
+
+    roomRoot.updateWorldMatrix(true, false);
+    const localPos = roomRoot.worldToLocal(desiredWorld.clone());
+    const roomQuat = roomRoot.getWorldQuaternion(new THREE.Quaternion());
+    const localQuat = roomQuat.clone().invert().multiply(desiredWorldQuat);
+
+    const k = 1 - Math.exp(-dt * 18);
+    node.position.lerp(localPos, k);
+    node.quaternion.slerp(localQuat, k);
+    movedProps.add(rec.key);
+  });
+  if (highlightKey) setHighlight(highlightKey);
+}
+
+function endGrab(sourceId) {
+  const rec = grabs.get(sourceId);
+  if (!rec) return;
+  grabs.delete(sourceId);
+  heldKeys.delete(rec.key);
+  // snap to final smoothed pose exactly where it is
+  showXRToast("Placed: " + propLabel(rec.key), 1200);
+  if (highlightKey === rec.key) setHighlight(null);
+}
+
+function isHeld(key) {
+  return heldKeys.has(key);
+}
+
+// Ray from a controller / hand source
+function setRayFromObject(obj) {
+  obj.updateWorldMatrix(true, false);
+  _m1.identity().extractRotation(obj.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(obj.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_m1);
+}
+
+function findGrabbableAlongRay(obj, maxDist = 8) {
+  setRayFromObject(obj);
+  raycaster.far = maxDist;
+  const hits = raycaster.intersectObjects([...grabbableMeshes, ...interactiveScreens], false);
+  raycaster.far = Infinity;
+  for (const h of hits) {
+    if (!isChainVisible(h.object)) continue;
+    if (h.object.userData.holoScreen) return { screen: true };
+    const key = h.object.userData.grabbablePropKey;
+    if (key && !heldKeys.has(key)) return { key, point: h.point.clone(), dist: h.distance };
+  }
+  return null;
+}
+
+function findGrabbableNear(worldPoint, radius) {
+  let best = null;
+  let bestD = radius;
+  for (const key of Object.keys(grabbableRoots)) {
+    const node = grabbableRoots[key];
+    if (heldKeys.has(key) || !isChainVisible(node)) continue;
+    const box = new THREE.Box3().setFromObject(node);
+    if (box.isEmpty()) continue;
+    const d = box.distanceToPoint(worldPoint);
+    if (d < bestD) {
+      bestD = d;
+      best = key;
+    }
+  }
+  return best;
+}
+
+function findScreenNear(worldPoint, radius) {
+  let best = null;
+  let bestD = radius;
+  for (const mesh of interactiveScreens) {
+    if (!isChainVisible(mesh)) continue;
+    mesh.updateWorldMatrix(true, false);
+    const local = mesh.worldToLocal(worldPoint.clone());
+    const geo = mesh.geometry.parameters;
+    if (Math.abs(local.x) <= geo.width / 2 && Math.abs(local.y) <= geo.height / 2 && Math.abs(local.z) < radius) {
+      const d = Math.abs(local.z);
+      if (d < bestD) {
+        bestD = d;
+        best = { mesh, uv: new THREE.Vector2(local.x / geo.width + 0.5, local.y / geo.height + 0.5) };
+      }
+    }
+  }
+  return best;
+}
+
+// Programmatic helpers (also used by verification)
+function grabProp(key, sourceId = "test") {
+  const node = grabbableRoots[key];
+  if (!node) return false;
+  // virtual source: a fixed anchor object placed at the prop origin
+  let src = testSources.get(sourceId);
+  if (!src) {
+    src = new THREE.Object3D();
+    scene.add(src);
+    testSources.set(sourceId, src);
+  }
+  node.updateWorldMatrix(true, false);
+  src.position.copy(node.getWorldPosition(new THREE.Vector3()));
+  src.quaternion.identity();
+  src.updateMatrixWorld(true);
+  // release any previous grab on this source
+  if (grabs.has(sourceId)) endGrab(sourceId);
+  return beginGrab(sourceId, key, src, null);
+}
+const testSources = new Map();
+
+function moveProp(key, dx = 0, dy = 0, dz = 0, dYaw = 0) {
+  // If the prop is grabbed by a test source, move the source (world metres) so the follow logic runs.
+  for (const [sid, rec] of grabs) {
+    if (rec.key === key && testSources.get(sid) === rec.sourceObj) {
+      rec.sourceObj.position.x += dx;
+      rec.sourceObj.position.y += dy;
+      rec.sourceObj.position.z += dz;
+      rec.sourceObj.rotation.y += dYaw;
+      rec.sourceObj.updateMatrixWorld(true);
+      for (let i = 0; i < 40; i++) updateGrabs(0.05);
+      return getPropPos(key);
+    }
+  }
+  const node = grabbableRoots[key];
+  if (!node) return null;
+  // direct local move (roomRoot local units)
+  const s = roomRoot.scale.x || 1;
+  const inv = new THREE.Vector3(dx / s, dy / s, dz / s).applyAxisAngle(new THREE.Vector3(0, 1, 0), -roomRoot.rotation.y);
+  node.position.add(inv);
+  node.rotation.y += dYaw;
+  movedProps.add(key);
+  return getPropPos(key);
+}
+
+function releaseProp(key) {
+  for (const [sid, rec] of grabs) {
+    if (rec.key === key) endGrab(sid);
+  }
+}
+
+function resetLayout() {
+  grabs.clear();
+  heldKeys.clear();
+  for (const key of Object.keys(propInitialTransforms)) {
+    const node = grabbableRoots[key];
+    if (!node) continue;
+    node.position.copy(propInitialTransforms[key].position);
+    node.quaternion.copy(propInitialTransforms[key].quaternion);
+  }
+  movedProps.clear();
+  setHighlight(null);
+  roomRoot.position.copy(layoutBase.position);
+  roomRoot.rotation.set(0, layoutBase.rotY, 0);
+  hideTeleportArc();
+  sync2DHUD();
+  showXRToast("Layout reset", 1400);
+}
+
+function setLocomotion(on) {
+  state.locomotion = !!on;
+  sync2DHUD();
+  redrawRightScreen();
+  showXRToast(state.locomotion ? "Locomotion: ON" : "Locomotion: OFF (physical walking only)", 1600);
+}
+
+// ----- Locomotion -----
+const LOCO_SPEED = 1.8;
+const STICK_DEADZONE = 0.18;
+const snapLatch = { left: false, right: false };
+const teleportState = { aiming: false, valid: false, target: new THREE.Vector3(), source: null };
+
+const teleArcGeo = new THREE.BufferGeometry();
+const teleArc = new THREE.Line(teleArcGeo, new THREE.LineBasicMaterial({ color: 0x5af2ff, transparent: true, opacity: 0.9 }));
+teleArc.frustumCulled = false;
+teleArc.visible = false;
+scene.add(teleArc);
+const teleRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.16, 0.22, 40),
+  new THREE.MeshBasicMaterial({ color: 0x5af2ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
+);
+teleRing.rotation.x = -Math.PI / 2;
+teleRing.visible = false;
+scene.add(teleRing);
+const teleDot = new THREE.Mesh(
+  new THREE.CircleGeometry(0.05, 24),
+  new THREE.MeshBasicMaterial({ color: 0xd8fcff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
+);
+teleDot.rotation.x = -Math.PI / 2;
+teleDot.visible = false;
+scene.add(teleDot);
+
+function hideTeleportArc() {
+  teleportState.aiming = false;
+  teleportState.valid = false;
+  teleArc.visible = false;
+  teleRing.visible = false;
+  teleDot.visible = false;
+}
+
+function getHeadPose() {
+  if (state.inXR) {
+    const xrCam = renderer.xr.getCamera();
+    xrCam.updateWorldMatrix(true, false);
+    return { pos: xrCam.getWorldPosition(new THREE.Vector3()), quat: xrCam.getWorldQuaternion(new THREE.Quaternion()) };
+  }
+  return { pos: camera.getWorldPosition(new THREE.Vector3()), quat: camera.getWorldQuaternion(new THREE.Quaternion()) };
+}
+
+// forward > 0 walks forward, strafe > 0 walks right (stick units -1..1)
+function applyLocomotion(forward, strafe, dt) {
+  const head = getHeadPose();
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(head.quat);
+  fwd.y = 0;
+  if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+  fwd.normalize();
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(head.quat);
+  right.y = 0;
+  if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+  right.normalize();
+  const mag = Math.min(1, Math.hypot(forward, strafe));
+  if (mag < 1e-4) return;
+  const move = new THREE.Vector3().addScaledVector(fwd, forward).addScaledVector(right, strafe);
+  if (move.lengthSq() > 1) move.normalize();
+  // room moves opposite to the user's intended motion
+  roomRoot.position.addScaledVector(move, -LOCO_SPEED * dt);
+}
+
+// dir > 0 = turn right, dir < 0 = turn left
+function applySnapTurn(dir) {
+  const angle = dir > 0 ? Math.PI / 6 : -Math.PI / 6;
+  const head = getHeadPose();
+  const dx = roomRoot.position.x - head.pos.x;
+  const dz = roomRoot.position.z - head.pos.z;
+  // turning right (clockwise from above) = rotating the world counter-clockwise? 
+  // A right turn means the world rotates left around the user: positive rotation about +Y
+  // moves points from front toward the left... check: rotation about +Y by +theta maps (x,z) -> (x cos + z sin, -x sin + z cos).
+  // Point in front (0,-1): -> (-sin, -cos). For theta>0 this goes to negative x (left). So the front content moves left, i.e. user faces right. Good.
+  const th = angle > 0 ? Math.abs(angle) : -Math.abs(angle);
+  const c = Math.cos(th);
+  const s = Math.sin(th);
+  roomRoot.position.x = head.pos.x + dx * c + dz * s;
+  roomRoot.position.z = head.pos.z - dx * s + dz * c;
+  roomRoot.rotation.y += th;
+}
+
+function clampTargetToRoom(worldPoint) {
+  if (!state.roomWalls) return worldPoint;
+  roomRoot.updateWorldMatrix(true, false);
+  const local = roomRoot.worldToLocal(worldPoint.clone());
+  const m = 0.35;
+  local.x = THREE.MathUtils.clamp(local.x, -ROOM.halfW + m, ROOM.halfW - m);
+  local.z = THREE.MathUtils.clamp(local.z, ROOM.zBack + m, ROOM.zFront - m);
+  return roomRoot.localToWorld(local);
+}
+
+function teleportTo(x, y, z) {
+  const target = clampTargetToRoom(new THREE.Vector3(x, y, z));
+  const head = getHeadPose();
+  roomRoot.position.x += head.pos.x - target.x;
+  roomRoot.position.z += head.pos.z - target.z;
+  hideTeleportArc();
+  return { x: roomRoot.position.x, z: roomRoot.position.z };
+}
+
+function computeTeleportArc(sourceObj) {
+  sourceObj.updateWorldMatrix(true, false);
+  const origin = sourceObj.getWorldPosition(new THREE.Vector3());
+  const q = sourceObj.getWorldQuaternion(new THREE.Quaternion());
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
+  const floorY = roomRoot.position.y;
+  const vel = dir.multiplyScalar(4.2);
+  const g = -9.8;
+  const pts = [];
+  const step = 1 / 40;
+  let prev = origin.clone();
+  let hit = null;
+  pts.push(origin.clone());
+  for (let i = 1; i <= 80; i++) {
+    const t = i * step;
+    const p = new THREE.Vector3(
+      origin.x + vel.x * t,
+      origin.y + vel.y * t + 0.5 * g * t * t,
+      origin.z + vel.z * t
+    );
+    if (p.y <= floorY && prev.y > floorY) {
+      const a = (prev.y - floorY) / Math.max(1e-6, prev.y - p.y);
+      hit = prev.clone().lerp(p, a);
+      hit.y = floorY;
+      pts.push(hit.clone());
+      break;
+    }
+    pts.push(p);
+    prev = p;
+  }
+  if (!hit) return null;
+  hit = clampTargetToRoom(hit);
+  hit.y = floorY;
+  teleArcGeo.setFromPoints(pts);
+  return hit;
+}
+
+function updateTeleportAim(sourceObj, stickY) {
+  if (stickY < -0.65) {
+    const hit = computeTeleportArc(sourceObj);
+    teleportState.aiming = true;
+    teleportState.source = sourceObj;
+    if (hit) {
+      teleportState.valid = true;
+      teleportState.target.copy(hit);
+      teleArc.visible = true;
+      teleRing.visible = true;
+      teleDot.visible = true;
+      teleRing.position.set(hit.x, hit.y + 0.012, hit.z);
+      teleDot.position.set(hit.x, hit.y + 0.014, hit.z);
+    } else {
+      teleportState.valid = false;
+      teleArc.visible = false;
+      teleRing.visible = false;
+      teleDot.visible = false;
+    }
+  } else if (teleportState.aiming && stickY > -0.35) {
+    if (teleportState.valid) {
+      teleportTo(teleportState.target.x, teleportState.target.y, teleportState.target.z);
+      showXRToast("Teleported", 900);
+    }
+    hideTeleportArc();
+  }
+}
+
+function controllerInput(ctrl) {
+  return ctrl.userData.inputSource || null;
+}
+
+function updateLocomotion(dt) {
+  if (!state.inXR || !state.locomotion) {
+    if (teleportState.aiming) hideTeleportArc();
+    return;
+  }
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources) {
+    if (!src.gamepad || src.hand) continue;
+    const axes = src.gamepad.axes;
+    if (!axes || axes.length < 4) continue;
+    const ax = axes[2] || 0;
+    const ay = axes[3] || 0;
+    if (src.handedness === "left") {
+      let f = 0;
+      let s = 0;
+      if (Math.abs(ay) > STICK_DEADZONE) f = -ay;
+      if (Math.abs(ax) > STICK_DEADZONE) s = ax;
+      if (f !== 0 || s !== 0) applyLocomotion(f, s, dt);
+    } else if (src.handedness === "right") {
+      if (!snapLatch.right && Math.abs(ax) > 0.55 && Math.abs(ax) > Math.abs(ay)) {
+        applySnapTurn(ax > 0 ? 1 : -1);
+        snapLatch.right = true;
+      } else if (snapLatch.right && Math.abs(ax) < 0.25) {
+        snapLatch.right = false;
+      }
+      const ctrl = xrControllers.find((c) => c.userData.inputSource === src) || xrControllers.find((c) => c.userData.handedness === "right");
+      if (ctrl && Math.abs(ax) < 0.55) updateTeleportAim(ctrl, ay);
+      else if (teleportState.aiming && Math.abs(ax) >= 0.55) hideTeleportArc();
+    }
+  }
+}
+
+// ----- Controller hover + grip -----
+function updateControllerHover() {
+  if (!state.inXR) return;
+  let hoverKey = null;
+  for (const ctrl of xrControllers) {
+    const src = ctrl.userData.inputSource;
+    if (src && src.hand) continue;
+    const line = ctrl.userData.laser;
+    const held = [...grabs.values()].some((r) => r.sourceObj === ctrl);
+    let hot = held;
+    if (!held) {
+      const found = findGrabbableAlongRay(ctrl);
+      if (found && found.key) {
+        hoverKey = hoverKey || found.key;
+        hot = true;
+      } else {
+        const origin = ctrl.getWorldPosition(new THREE.Vector3());
+        const near = findGrabbableNear(origin, 0.22);
+        if (near) {
+          hoverKey = hoverKey || near;
+          hot = true;
+        }
+      }
+    }
+    if (line) line.material.color.setHex(hot ? 0xb8fbff : 0x22e6ff);
+  }
+  if (heldKeys.size === 0) setHighlight(hoverKey);
+}
+
+function onSqueezeStart(ctrl) {
+  const src = ctrl.userData.inputSource;
+  if (src && src.hand) return;
+  const id = "ctrl-" + xrControllers.indexOf(ctrl);
+  if (grabs.has(id)) return;
+  const found = findGrabbableAlongRay(ctrl);
+  if (found && found.key) {
+    beginGrab(id, found.key, ctrl, found.point);
+    return;
+  }
+  const origin = ctrl.getWorldPosition(new THREE.Vector3());
+  const near = findGrabbableNear(origin, 0.28);
+  if (near) beginGrab(id, near, ctrl, null);
+}
+
+function onSqueezeEnd(ctrl) {
+  const id = "ctrl-" + xrControllers.indexOf(ctrl);
+  endGrab(id);
+}
+
+// ----- Hand tracking -----
+const handPinch = [false, false];
+
+function setupXRHands() {
+  let factory = null;
+  try {
+    factory = new XRHandModelFactory();
+  } catch (err) {
+    console.warn("Hand model factory unavailable:", err);
+  }
+  for (let i = 0; i < 2; i++) {
+    const hand = renderer.xr.getHand(i);
+    hand.userData.handIndex = i;
+    if (factory) {
+      try {
+        hand.add(factory.createHandModel(hand, "mesh"));
+      } catch (err) {
+        console.warn("Hand mesh model unavailable, continuing without it:", err);
+      }
+    }
+    hand.addEventListener("connected", (e) => {
+      hand.userData.inputSource = e.data;
+    });
+    hand.addEventListener("disconnected", () => {
+      hand.userData.inputSource = null;
+      endHandPinch(i);
+    });
+    hand.addEventListener("pinchstart", () => startHandPinch(i));
+    hand.addEventListener("pinchend", () => endHandPinch(i));
+    // Hand "select" is the pinch gesture in WebXR
+    hand.addEventListener("selectstart", () => startHandPinch(i));
+    hand.addEventListener("selectend", () => endHandPinch(i));
+    scene.add(hand);
+    xrHands.push(hand);
+  }
+}
+
+function handJoint(hand, name) {
+  const j = hand.joints && hand.joints[name];
+  if (!j || !j.visible) return null;
+  return j;
+}
+
+function pinchPoint(hand) {
+  const a = handJoint(hand, "index-finger-tip");
+  const b = handJoint(hand, "thumb-tip");
+  if (!a || !b) return null;
+  const pa = a.getWorldPosition(new THREE.Vector3());
+  const pb = b.getWorldPosition(new THREE.Vector3());
+  return { point: pa.clone().add(pb).multiplyScalar(0.5), dist: pa.distanceTo(pb), tip: a };
+}
+
+function startHandPinch(i) {
+  if (handPinch[i]) return;
+  const hand = xrHands[i];
+  if (!hand) return;
+  handPinch[i] = true;
+  const id = "hand-" + i;
+  const pp = pinchPoint(hand);
+  const tip = handJoint(hand, "index-finger-tip");
+
+  // 1) direct touch on a floating screen
+  if (pp) {
+    const touch = findScreenNear(pp.point, 0.06);
+    if (touch) {
+      touch.mesh.userData.holoScreen.handleUV(touch.uv);
+      return;
+    }
+  }
+  // 2) pointing ray from the index finger
+  if (tip) {
+    setRayFromObject(tip);
+    // finger tip -Z may not be the pointing axis; use direction from proximal joint to tip if available
+    const base = handJoint(hand, "index-finger-phalanx-proximal") || handJoint(hand, "wrist");
+    if (base) {
+      const from = base.getWorldPosition(new THREE.Vector3());
+      const to = tip.getWorldPosition(new THREE.Vector3());
+      const d = to.clone().sub(from);
+      if (d.lengthSq() > 1e-8) {
+        raycaster.ray.origin.copy(to);
+        raycaster.ray.direction.copy(d.normalize());
+      }
+    }
+    const hits = raycaster.intersectObjects([...interactiveScreens, ...grabbableMeshes], false).filter((h) => isChainVisible(h.object));
+    if (hits.length) {
+      const h = hits[0];
+      if (h.object.userData.holoScreen && h.uv) {
+        h.object.userData.holoScreen.handleUV(h.uv);
+        return;
+      }
+      const key = h.object.userData.grabbablePropKey;
+      if (key && !heldKeys.has(key)) {
+        beginGrab(id, key, tip, h.point);
+        return;
+      }
+    }
+  }
+  // 3) pinch near a prop
+  if (pp) {
+    const near = findGrabbableNear(pp.point, 0.16);
+    if (near) beginGrab(id, near, tip || hand, pp.point);
+  }
+}
+
+function endHandPinch(i) {
+  if (!handPinch[i]) return;
+  handPinch[i] = false;
+  endGrab("hand-" + i);
+}
+
+function updateHandPinches() {
+  if (!state.inXR) return;
+  xrHands.forEach((hand, i) => {
+    const src = hand.userData.inputSource;
+    if (!src || !src.hand) return;
+    const pp = pinchPoint(hand);
+    if (!pp) return;
+    if (!handPinch[i] && pp.dist < 0.022) startHandPinch(i);
+    else if (handPinch[i] && pp.dist > 0.032) endHandPinch(i);
+  });
+}
+
+function updateXRInteractions(dt) {
+  updateLocomotion(dt);
+  updateHandPinches();
+  updateGrabs(dt);
+  updateControllerHover();
+}
+
 // Debug / verification handle
 window.__NOVA_MR__ = {
   state,
@@ -2559,6 +3289,18 @@ window.__NOVA_MR__ = {
   handleVoiceCommand,
   wallBeamFx,
   virtualRoomGroup,
+  propInitialTransforms,
+  resetLayout,
+  grabProp,
+  moveProp,
+  releaseProp,
+  applyLocomotion,
+  applySnapTurn,
+  teleportTo,
+  getPropPos,
+  setLocomotion,
+  startHandPinch,
+  endHandPinch,
   outsideCity,
   roomRoot,
   propNodes,

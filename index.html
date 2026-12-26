@@ -323,6 +323,27 @@
     #voice-pill .vp-heard { color: var(--muted); font-size: 11px; display: block; margin-bottom: 2px; }
     #voice-pill.listening { border-color: var(--cyan); }
 
+    /* XR interaction status toast */
+    #xr-toast {
+      position: fixed;
+      left: 50%;
+      top: 72px;
+      transform: translate(-50%, -6px);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #eaffff;
+      background: rgba(6, 20, 36, 0.86);
+      border: 1px solid rgba(90, 242, 255, 0.65);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 31;
+      white-space: nowrap;
+    }
+    #xr-toast.show { opacity: 1; transform: translate(-50%, 0); }
+
     /* Room audio controls */
     .audio-row {
       display: flex;
@@ -425,6 +446,7 @@
 
   <div id="top-tooltip" role="status" aria-live="polite"></div>
   <div id="voice-pill" role="status" aria-live="polite"></div>
+  <div id="xr-toast" role="status" aria-live="polite"></div>
 
   <div class="glass" id="hud-panel">
     <div class="section-title">Nova B1 Animations (<span id="anim-count">0</span>)</div>
@@ -449,6 +471,13 @@
       <button class="chip" id="btn-floor-up">Floor +5cm</button>
       <button class="chip" id="btn-floor-down">Floor -5cm</button>
     </div>
+
+    <div class="section-title">Quest 3 Interaction</div>
+    <div class="chip-row" id="xr-interaction-row">
+      <button class="chip" id="btn-reset-layout">Reset Layout</button>
+      <button class="chip active" id="btn-locomotion">Locomotion: ON</button>
+    </div>
+    <div class="voice-hint">Quest 3: grip to grab &amp; move props · left stick walk · right stick snap turn / push forward to teleport · hand pinch to click screens or grab props.</div>
 
     <div class="section-title">Room Audio</div>
     <div class="chip-row" id="audio-row">
