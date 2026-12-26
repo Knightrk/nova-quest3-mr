@@ -95,7 +95,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = 0.96;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.xr.enabled = true;
@@ -486,21 +486,22 @@ function addBox(parent, w, h, d, mat, x, y, z, { cast = false, receive = true } 
   const roomLights = new THREE.Group();
   roomLights.name = "roomLights";
   virtualRoomGroup.add(roomLights);
-  const ceilLightA = new THREE.PointLight(0xffe6cc, 9, 9, 1.5);
+  const ceilLightA = new THREE.PointLight(0xffe6cc, 4.6, 9, 1.5);
   ceilLightA.position.set(-1.4, h - 0.35, -0.6);
-  const ceilLightB = new THREE.PointLight(0xffe6cc, 9, 9, 1.5);
+  const ceilLightB = new THREE.PointLight(0xffe6cc, 4.2, 9, 1.5);
   ceilLightB.position.set(1.4, h - 0.35, -2.6);
-  const ceilLightC = new THREE.PointLight(0xfff0dc, 7, 9, 1.5);
+  const ceilLightC = new THREE.PointLight(0xfff0dc, 3.6, 9, 1.5);
   ceilLightC.position.set(0, h - 0.35, 0.9);
-  const winLight = new THREE.PointLight(0x9fc4ff, 3.5, 7, 1.6);
+  const winLight = new THREE.PointLight(0x9fc4ff, 2.5, 7, 1.6);
   winLight.position.set(0, 1.9, zBack + 0.6);
-  const amberL = new THREE.PointLight(0xffb46b, 2.2, 5, 1.6);
+  const amberL = new THREE.PointLight(0xffb46b, 1.6, 5, 1.6);
   amberL.position.set(-halfW + 0.4, 1.5, zMid);
-  const amberR = new THREE.PointLight(0xffb46b, 2.2, 5, 1.6);
+  const amberR = new THREE.PointLight(0xffb46b, 1.6, 5, 1.6);
   amberR.position.set(halfW - 0.4, 1.5, zMid);
-  const novaSpot = new THREE.SpotLight(0xfff2e4, 14, 7, 0.62, 0.55, 1.4);
-  novaSpot.position.set(0, h - 0.2, -1.7);
-  novaSpot.target.position.set(0, 0, -2.5);
+  // Balanced 3/4 warm-neutral studio key light on Nova (sculpted face, zero blown-out white)
+  const novaSpot = new THREE.SpotLight(0xfff1e4, 4.8, 7.5, 0.58, 0.68, 1.4);
+  novaSpot.position.set(-0.7, h - 0.22, -1.6);
+  novaSpot.target.position.set(0, 1.38, -2.5);
   novaSpot.castShadow = true;
   novaSpot.shadow.mapSize.set(1024, 1024);
   novaSpot.shadow.bias = -0.0006;
@@ -1568,66 +1569,79 @@ function enhanceEgKinMaterials(root) {
           name: m.name,
           map: m.map || null,
           normalMap: m.normalMap || null,
-          color: new THREE.Color(0xdcd8d4),
-          roughness: 0.06,
+          color: new THREE.Color(0xc8c6c4),
+          roughness: 0.05,
           metalness: 0.0,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.03,
+          clearcoatRoughness: 0.02,
           ior: 1.45,
           reflectivity: 1.0,
-          envMapIntensity: 0.85,
+          envMapIntensity: 0.75,
         });
         return phys;
       }
 
-      // Photorealistic warm PBR skin with subtle sheen
+      // Photorealistic natural porcelain-warm PBR skin with subtle sheen
       if (lower === "head" || lower === "body" || lower === "arms" || lower === "legs") {
         const phys = new THREE.MeshPhysicalMaterial({
           name: m.name,
           map: m.map || null,
           normalMap: m.normalMap || null,
-          normalScale: new THREE.Vector2(0.85, 0.85),
+          normalScale: new THREE.Vector2(0.75, 0.75),
           roughnessMap: m.roughnessMap || null,
-          color: new THREE.Color(0xe8c4b2),
-          roughness: 0.66,
+          color: new THREE.Color(0xe6ccb8),
+          roughness: 0.62,
           metalness: 0.0,
-          sheen: 0.22,
-          sheenRoughness: 0.7,
-          sheenColor: new THREE.Color(0xf0b299),
-          clearcoat: 0.05,
-          clearcoatRoughness: 0.52,
-          envMapIntensity: 0.38,
+          sheen: 0.18,
+          sheenRoughness: 0.68,
+          sheenColor: new THREE.Color(0xe8b4a0),
+          clearcoat: 0.04,
+          clearcoatRoughness: 0.55,
+          envMapIntensity: 0.32,
         });
         return phys;
       }
 
-      // Alpha-card hair: cutout depthWrite avoids WebGL transparency sorting glitches
-      if (lower === "scalp" || lower.startsWith("hair")) {
-        m.transparent = false;
-        m.alphaTest = 0.16;
-        m.depthWrite = true;
-        m.side = THREE.DoubleSide;
-        m.roughness = 0.58;
-        m.metalness = 0.03;
-        m.envMapIntensity = 0.48;
-        m.needsUpdate = true;
-        return m;
+      // Silky 3D hair ribbons (MK Hime Cut Hair) or alpha-card hair
+      if (lower === "scalp" || lower.startsWith("hair") || lower.includes("hime")) {
+        const isSolidRibbon = lower.includes("hime");
+        const phys = new THREE.MeshPhysicalMaterial({
+          name: m.name,
+          map: m.map || null,
+          normalMap: m.normalMap || null,
+          color: new THREE.Color(0xffffff),
+          roughness: isSolidRibbon ? 0.50 : 0.56,
+          metalness: 0.02,
+          sheen: 0.24,
+          sheenRoughness: 0.55,
+          sheenColor: new THREE.Color(0x2a2320),
+          clearcoat: isSolidRibbon ? 0.10 : 0.06,
+          clearcoatRoughness: 0.42,
+          side: THREE.DoubleSide,
+          transparent: false,
+          alphaTest: isSolidRibbon ? 0.0 : 0.16,
+          depthWrite: true,
+          envMapIntensity: 0.30,
+        });
+        return phys;
       }
 
       // Crisp dark eyelashes
       if (lower.startsWith("eyelash")) {
+        m.color = new THREE.Color(0x161212);
         m.transparent = false;
-        m.alphaTest = 0.26;
+        m.alphaTest = 0.18;
         m.depthWrite = true;
         m.side = THREE.DoubleSide;
-        m.roughness = 0.72;
+        m.roughness = 0.65;
         m.needsUpdate = true;
         return m;
       }
 
-      // Eyebrows & clothing
+      // Dark natural eyebrows
       if (lower === "layer1" || lower === "layer2") {
-        m.roughness = 0.75;
+        m.color = new THREE.Color(0x241b17);
+        m.roughness = 0.72;
         m.needsUpdate = true;
         return m;
       }
