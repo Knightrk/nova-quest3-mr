@@ -2214,6 +2214,662 @@ function updateEgKinHair(vrm, root, anim, elapsed, dt) {
   u.uHairSwayZ.value = motion.pos.z;
 }
 
+// EG Kin VRM 1.0 normalized axes, verified against the loaded skeleton:
+// +Y up, +Z forward, +X character-left.
+// Legs: -X swings the thigh forward; +X bends the knee backward.
+// Feet/toes: -X raises the toes; +X points them downward.
+// +Z moves a downward-pointing limb toward character-left.
+const egKinBodyStates = new WeakMap();
+const EGK_DEG = Math.PI / 180;
+
+function egKinQ(x = 0, y = 0, z = 0, order = "XYZ") {
+  return new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, order));
+}
+
+function egKinCurve(keys, phase) {
+  const p = ((phase % 1) + 1) % 1;
+  const n = keys.length;
+  let i = n - 1;
+  for (let j = 0; j < n - 1; j++) {
+    if (p >= keys[j][0] && p < keys[j + 1][0]) { i = j; break; }
+  }
+  const time = (j) => {
+    if (j < 0) return keys[n - 1][0] - 1;
+    if (j >= n) return keys[0][0] + 1;
+    return keys[j][0];
+  };
+  const value = (j) => keys[(j + n) % n][1];
+  const tangent = (j) => {
+    let t0, t1;
+    if (j === 0) { t0 = keys[n - 1][0] - 1; t1 = keys[1][0]; }
+    else if (j === n - 1) { t0 = keys[n - 2][0]; t1 = keys[0][0] + 1; }
+    else { t0 = time(j - 1); t1 = time(j + 1); }
+    return (value(j + 1) - value(j - 1)) / (t1 - t0);
+  };
+  const a = i, b = i + 1;
+  const t0 = time(a);
+  const t1 = i === n - 1 ? keys[0][0] + 1 : time(b);
+  const span = t1 - t0;
+  const u = (p - t0) / span;
+  const u2 = u * u, u3 = u2 * u;
+  return (2 * u3 - 3 * u2 + 1) * value(a) +
+    (u3 - 2 * u2 + u) * span * tangent(a) +
+    (-2 * u3 + 3 * u2) * value(b) +
+    (u3 - u2) * span * tangent(b % n);
+}
+
+// Gait phase 0 = heel strike; 0.60 = toe-off. Angles are in degrees.
+const EGK_GAIT_Z = [[0, 1], [.10, .68], [.30, .02], [.50, -.65], [.60, -.95], [.70, -.72], [.80, -.12], [.90, .58]];
+const EGK_GAIT_CLEARANCE = [[0, 0], [.10, 0], [.50, 0], [.56, .006], [.60, .022], [.70, .060], [.80, .048], [.90, .020], [.96, .004]];
+const EGK_GAIT_KNEE = [[0, 10], [.12, 17], [.30, 6], [.45, 7], [.53, 17], [.60, 34], [.71, 54], [.81, 43], [.91, 20]];
+const EGK_GAIT_FOOT = [[0, -10], [.10, 0], [.30, 0], [.43, 0], [.52, 10], [.60, 25], [.68, 13], [.77, -2], [.88, -10]];
+const EGK_GAIT_TOES = [[0, 0], [.43, 0], [.52, -9], [.60, -23], [.67, -10], [.76, 0], [.90, 2]];
+
+function egKinSegmentQ(direction, hinge) {
+  const y = direction.clone().normalize().negate();
+  const x = hinge.clone().addScaledVector(y, -hinge.dot(y)).normalize();
+  const z = new THREE.Vector3().crossVectors(x, y).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+function getEgKinBodyState(vrm, root) {
+  let st = egKinBodyStates.get(vrm);
+  if (st) return st;
+  const h = vrm.humanoid;
+  const hips = h.getNormalizedBoneNode("hips");
+  st = {
+    restHips: hips.position.clone(),
+    legs: {},
+    samples: [],
+    bones: [],
+    boneIndex: new Map(),
+    anim: null,
+    from: null,
+    blend: 1,
+    current: new Map(),
+    offset: new THREE.Vector3(),
+    fromOffset: new THREE.Vector3(),
+    marker: {},
+  };
+  for (const side of ["left", "right"]) {
+    const upper = h.getNormalizedBoneNode(side + "UpperLeg");
+    const lower = h.getNormalizedBoneNode(side + "LowerLeg");
+    const foot = h.getNormalizedBoneNode(side + "Foot");
+    const toes = h.getNormalizedBoneNode(side + "Toes");
+    st.legs[side] = {
+      upper, lower, foot, toes,
+      l1: lower.position.length(),
+      l2: foot.position.length(),
+    };
+  }
+
+  // Cache actual skinned sole vertices. No geometry or asset data is modified.
+  root.updateMatrixWorld(true);
+  const rootInv = root.matrixWorld.clone().invert();
+  for (const side of ["left", "right"]) {
+    const foot = h.getRawBoneNode(side + "Foot");
+    const descendants = new Set();
+    if (foot) foot.traverse((o) => descendants.add(o));
+    const candidates = [];
+    root.traverse((mesh) => {
+      if (!mesh.isSkinnedMesh || !mesh.geometry?.attributes.skinIndex) return;
+      const g = mesh.geometry;
+      const pos = g.attributes.position;
+      const si = g.attributes.skinIndex;
+      const sw = g.attributes.skinWeight;
+      const sk = mesh.skeleton;
+      for (let i = 0; i < pos.count; i++) {
+        let footWeight = 0;
+        for (let j = 0; j < 4; j++) {
+          if (descendants.has(sk.bones[si.getComponent(i, j)])) footWeight += sw.getComponent(i, j);
+        }
+        if (footWeight < 0.5) continue;
+        const p = mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld).applyMatrix4(rootInv);
+        candidates.push({ mesh, i, p });
+      }
+    });
+    // Extreme points in many directions approximate the sole's supporting hull.
+    const selected = new Set();
+    const directions = 192;
+    for (let d = 0; d < directions; d++) {
+      const y = 1 - 2 * (d + 0.5) / directions;
+      const r = Math.sqrt(1 - y * y);
+      const a = d * 2.399963229728653;
+      const dir = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
+      let best = -1, bestValue = -Infinity;
+      for (let c = 0; c < candidates.length; c++) {
+        const value = candidates[c].p.dot(dir);
+        if (value > bestValue) { bestValue = value; best = c; }
+      }
+      if (best >= 0) selected.add(best);
+    }
+    // The forefoot and rear foot deform differently, so retain supporting
+    // points for each region as well as for the whole foot.
+    const toeBones = new Set();
+    h.getRawBoneNode(side + "Toes")?.traverse((o) => toeBones.add(o));
+    const regions = [[], []];
+    candidates.forEach((candidate, c) => {
+      const { mesh, i } = candidate;
+      const g = mesh.geometry;
+      let toeWeight = 0;
+      for (let j = 0; j < 4; j++) {
+        if (toeBones.has(mesh.skeleton.bones[g.attributes.skinIndex.getComponent(i, j)])) {
+          toeWeight += g.attributes.skinWeight.getComponent(i, j);
+        }
+      }
+      regions[toeWeight >= 0.5 ? 1 : 0].push(c);
+    });
+    for (const region of regions) {
+      for (let d = 0; d < 32; d++) {
+        const angle = d * Math.PI * 2 / 32;
+        const dir = new THREE.Vector3(0, Math.cos(angle), Math.sin(angle));
+        let best = -1, bestValue = -Infinity;
+        for (const c of region) {
+          const value = candidates[c].p.dot(dir);
+          if (value > bestValue) { bestValue = value; best = c; }
+        }
+        if (best >= 0) selected.add(best);
+      }
+    }
+    for (const c of selected) {
+      const { mesh, i } = candidates[c];
+      const g = mesh.geometry, sk = mesh.skeleton;
+      const base = new THREE.Vector3().fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.bindMatrix);
+      const influences = [];
+      for (let j = 0; j < 4; j++) {
+        const w = g.attributes.skinWeight.getComponent(i, j);
+        if (!w) continue;
+        const bi = g.attributes.skinIndex.getComponent(i, j);
+        const bone = sk.bones[bi];
+        // Bone inverse matrices can differ between skeletons; key by both.
+        const key = sk.uuid + ":" + bi;
+        let index = st.boneIndex.get(key);
+        if (index === undefined) {
+          index = st.bones.length;
+          st.boneIndex.set(key, index);
+          st.bones.push({ bone, inverse: sk.boneInverses[bi], matrix: new THREE.Matrix4() });
+        }
+        influences.push({ index, w, p: base.clone().applyMatrix4(sk.boneInverses[bi]) });
+      }
+      st.samples.push({ side, influences });
+    }
+  }
+  // Express sole samples in normalized foot/toe space to place walking ankles.
+  const saved = [];
+  for (const name of Object.keys(h.humanBones)) {
+    const node = h.getNormalizedBoneNode(name);
+    if (node) saved.push([node, node.quaternion.clone(), node.position.clone()]);
+  }
+  h.resetNormalizedPose();
+  hips.position.copy(st.restHips);
+  h.update();
+  root.updateMatrixWorld(true);
+  st.footSamples = { left: [], right: [] };
+  for (const side of ["left", "right"]) {
+    const toeBones = new Set();
+    h.getRawBoneNode(side + "Toes")?.traverse((o) => toeBones.add(o));
+    for (const sample of st.samples) {
+      if (sample.side !== side) continue;
+      st.footSamples[side].push(sample.influences.map((inf) => {
+        const bone = st.bones[inf.index].bone;
+        const isToe = toeBones.has(bone);
+        const target = isToe ? st.legs[side].toes : st.legs[side].foot;
+        const point = inf.p.clone().applyMatrix4(bone.matrixWorld);
+        target.worldToLocal(point);
+        return { isToe, w: inf.w, p: point };
+      }));
+    }
+  }
+  for (const [node, q, pos] of saved) {
+    node.quaternion.copy(q);
+    node.position.copy(pos);
+  }
+  h.update();
+  root.updateMatrixWorld(true);
+
+  egKinBodyStates.set(vrm, st);
+  return st;
+}
+
+function egKinSoleHeights(st, root) {
+  const target = novaRoot || root;
+  target.updateMatrixWorld(true);
+  const inv = target.matrixWorld.clone().invert();
+  for (const b of st.bones) b.matrix.multiplyMatrices(inv, b.bone.matrixWorld);
+  const result = { left: Infinity, right: Infinity };
+  for (const sample of st.samples) {
+    let y = 0;
+    for (const inf of sample.influences) {
+      const e = st.bones[inf.index].matrix.elements;
+      const p = inf.p;
+      y += inf.w * (e[1] * p.x + e[5] * p.y + e[9] * p.z + e[13]);
+    }
+    if (y < result[sample.side]) result[sample.side] = y;
+  }
+  return result;
+}
+
+function egKinAnkleHeight(st, side, footQ, toeAngle) {
+  const leg = st.legs[side];
+  const footMatrix = new THREE.Matrix4().makeRotationFromQuaternion(footQ);
+  const toeMatrix = footMatrix.clone().multiply(
+    new THREE.Matrix4().makeRotationFromQuaternion(egKinQ(toeAngle, 0, 0)).premultiply(
+      new THREE.Matrix4().makeTranslation(leg.toes.position.x, leg.toes.position.y, leg.toes.position.z)
+    )
+  );
+  const f = footMatrix.elements, t = toeMatrix.elements;
+  let lowest = Infinity;
+  for (const sample of st.footSamples[side]) {
+    let y = 0;
+    for (const inf of sample) {
+      const e = inf.isToe ? t : f;
+      const p = inf.p;
+      y += inf.w * (e[1] * p.x + e[5] * p.y + e[9] * p.z + e[13]);
+    }
+    lowest = Math.min(lowest, y);
+  }
+  return Number.isFinite(lowest) ? -lowest : 0.069;
+}
+
+function solveEgKinPlantedLeg(leg, hipPosition, ankle, yaw) {
+  const delta = ankle.clone().sub(hipPosition);
+  const dir = delta.clone().normalize();
+  const { l1, l2 } = leg;
+  const dist = THREE.MathUtils.clamp(delta.length(), Math.abs(l1 - l2) + 0.001, l1 + l2 - 0.00005);
+  const along = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+  const height = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  const bend = forward.addScaledVector(dir, -forward.dot(dir)).normalize();
+  const knee = dir.clone().multiplyScalar(along).addScaledVector(bend, height);
+  const shin = dir.clone().multiplyScalar(dist).sub(knee).normalize();
+  const hinge = new THREE.Vector3().crossVectors(bend, dir).normalize();
+  return {
+    upper: egKinSegmentQ(knee, hinge),
+    lower: egKinSegmentQ(shin, hinge),
+  };
+}
+
+function applyEgKinBody(vrm, root, anim, elapsed, dt, pose) {
+  const h = vrm.humanoid;
+  if (!h?.getNormalizedBoneNode("hips")) return;
+  const st = getEgKinBodyState(vrm, root);
+  const walking = anim === "Walk" || anim === "HotWalk" || anim === "ThoughtfulWalk";
+  const dancing = anim.includes("Dance");
+  const breath = Math.sin(elapsed * 1.9);
+  const offset = new THREE.Vector3();
+  const rotations = new Map();
+  const legOrient = {};
+  const footPitch = {};
+  const footYaw = {};
+  const toePitch = {};
+
+  const add = (name, x = 0, y = 0, z = 0) => {
+    const p = pose[name] || [0, 0, 0];
+    pose[name] = [p[0] + x, p[1] + y, p[2] + z];
+  };
+
+  if (walking) {
+    const hot = anim === "HotWalk";
+    const thoughtful = anim === "ThoughtfulWalk";
+    const spd = hot ? 5.2 : thoughtful ? 3.2 : 4.4;
+    // Preserve the existing contralateral arm swing: left leg is forward
+    // when -sin(elapsed * spd) is positive.
+    const phase = (elapsed * spd + Math.PI / 2) / (Math.PI * 2);
+    const cycle = phase * Math.PI * 2;
+    const forward = Math.cos(cycle);
+    const support = Math.cos(cycle - Math.PI * 0.6);
+    const swayAmp = hot ? 0.038 : thoughtful ? 0.014 : 0.022;
+    const yaw = -forward * (hot ? 0.115 : thoughtful ? 0.045 : 0.075);
+    const roll = support * (hot ? 0.060 : thoughtful ? 0.022 : 0.035);
+    pose.hips = [
+      0.015 + Math.cos(cycle * 2) * (hot ? 0.025 : 0.012),
+      yaw,
+      roll,
+    ];
+    offset.x = support * swayAmp;
+    offset.z = hot ? Math.sin(cycle * 2) * 0.012 : Math.sin(cycle * 2) * 0.004;
+
+    pose.spine = [
+      (thoughtful ? 0.055 : 0.012) + breath * 0.008,
+      -yaw * 0.40,
+      -roll * 0.45,
+    ];
+    pose.chest = [
+      (thoughtful ? 0.045 : -0.005) + breath * 0.012,
+      -yaw * 0.65,
+      -roll * 0.35,
+    ];
+    pose.upperChest = [breath * 0.010, -yaw * 0.35, -roll * 0.15];
+    pose.neck = [
+      thoughtful ? 0.10 : -0.01,
+      yaw * 0.15 + Math.sin(cycle) * 0.012,
+      -roll * 0.08,
+    ];
+    pose.head = [
+      (thoughtful ? 0.055 : 0) + Math.cos(cycle * 2) * 0.012,
+      yaw * 0.25 + Math.sin(elapsed * 0.7) * 0.025,
+      -roll * 0.10,
+    ];
+
+    const hipsQ = egKinQ(...pose.hips);
+    const targets = {};
+    for (const side of ["left", "right"]) {
+      const s = side === "left" ? 1 : -1;
+      const p = phase + (side === "left" ? 0 : 0.5);
+      const leg = st.legs[side];
+      const restHip = st.restHips.clone().add(leg.upper.position);
+      const yawLeg = s * (hot ? 0.015 : 0.035);
+      footPitch[side] = egKinCurve(EGK_GAIT_FOOT, p) * (thoughtful ? 0.72 : hot ? 1.08 : 1) * EGK_DEG;
+      toePitch[side] = egKinCurve(EGK_GAIT_TOES, p) * (thoughtful ? 0.72 : 1) * EGK_DEG;
+      footYaw[side] = yawLeg;
+      const footQ = egKinQ(footPitch[side], yawLeg, 0, "YXZ");
+      const clearance = Math.max(0, egKinCurve(EGK_GAIT_CLEARANCE, p)) * (hot ? 1.12 : thoughtful ? 0.65 : 1);
+      const length = hot ? 0.215 : thoughtful ? 0.155 : 0.195;
+      targets[side] = new THREE.Vector3(
+        restHip.x + s * (hot ? -0.006 : 0.008),
+        egKinAnkleHeight(st, side, footQ, toePitch[side]) + clearance,
+        restHip.z + egKinCurve(EGK_GAIT_Z, p) * length
+      );
+      pose[side + "Shoulder"] = [
+        0,
+        -0.035 * Math.sin(elapsed * spd) * (thoughtful ? 0.6 : 1),
+        s * (-0.045 + 0.012 * Math.cos(cycle + (s > 0 ? 0 : Math.PI))) - roll * 0.12,
+      ];
+    }
+
+    // Set pelvis height from the supporting leg's natural knee flexion.
+    const desiredKnee = {};
+    const supportedHeight = {};
+    const supportWeight = {};
+    for (const side of ["left", "right"]) {
+      const p = (((phase + (side === "left" ? 0 : 0.5)) % 1) + 1) % 1;
+      const leg = st.legs[side];
+      let k = egKinCurve(EGK_GAIT_KNEE, p);
+      if (thoughtful) k = THREE.MathUtils.lerp(Math.max(5, k * 0.85), k * 0.72, THREE.MathUtils.smoothstep(p, 0.45, 0.65));
+      if (hot && p > 0.60) k += 2 * Math.sin(Math.PI * (p - 0.60) / 0.40);
+      desiredKnee[side] = k * EGK_DEG;
+      const hipOffset = leg.upper.position.clone().applyQuaternion(hipsQ);
+      const dx = targets[side].x - (st.restHips.x + offset.x + hipOffset.x);
+      const dz = targets[side].z - (st.restHips.z + offset.z + hipOffset.z);
+      const dist = Math.sqrt(leg.l1 ** 2 + leg.l2 ** 2 + 2 * leg.l1 * leg.l2 * Math.cos(desiredKnee[side]));
+      supportedHeight[side] = targets[side].y + Math.sqrt(Math.max(0.01, dist * dist - dx * dx - dz * dz)) - hipOffset.y;
+      // Transfer support smoothly during the double-support intervals.
+      const enter = THREE.MathUtils.smoothstep(p, 0, 0.10);
+      const leave = 1 - THREE.MathUtils.smoothstep(p, 0.50, 0.60);
+      supportWeight[side] = p < 0.60 ? enter * leave : 0;
+    }
+    // At the exact heel strike the previous foot still carries some weight.
+    let wl = supportWeight.left, wr = supportWeight.right;
+    if (wl + wr < 1e-6) { wl = 1; wr = 0; }
+    let pelvisY = (supportedHeight.left * wl + supportedHeight.right * wr) / (wl + wr);
+
+    for (const side of ["left", "right"]) {
+      const leg = st.legs[side];
+      const hipOffset = leg.upper.position.clone().applyQuaternion(hipsQ);
+      const dx = targets[side].x - (st.restHips.x + offset.x + hipOffset.x);
+      const dz = targets[side].z - (st.restHips.z + offset.z + hipOffset.z);
+      const p = (((phase + (side === "left" ? 0 : 0.5)) % 1) + 1) % 1;
+      const leadWeight = p < 0.60 ? 1 - THREE.MathUtils.smoothstep(p, 0.15, 0.35) : 0;
+      const minKnee = THREE.MathUtils.lerp(5 * EGK_DEG, Math.max(5 * EGK_DEG, desiredKnee[side]), leadWeight);
+      const reach = Math.sqrt(leg.l1 ** 2 + leg.l2 ** 2 + 2 * leg.l1 * leg.l2 * Math.cos(minKnee));
+      const maxY = targets[side].y + Math.sqrt(Math.max(0.01, reach * reach - dx * dx - dz * dz)) - hipOffset.y;
+      const smooth = 0.004;
+      const overlap = Math.max(smooth - Math.abs(pelvisY - maxY), 0) / smooth;
+      pelvisY = Math.min(pelvisY, maxY) - overlap * overlap * smooth * 0.25;
+    }
+    offset.y = pelvisY - st.restHips.y;
+    const pelvis = st.restHips.clone().add(offset);
+    for (const side of ["left", "right"]) {
+      const leg = st.legs[side];
+      const hipPosition = pelvis.clone().add(leg.upper.position.clone().applyQuaternion(hipsQ));
+      const p = (((phase + (side === "left" ? 0 : 0.5)) % 1) + 1) % 1;
+      if (p >= 0.60) {
+        // Lift the swinging foot enough to produce a natural backward knee bend.
+        const dx = targets[side].x - hipPosition.x;
+        const dz = targets[side].z - hipPosition.z;
+        const k = desiredKnee[side];
+        const dist = Math.sqrt(leg.l1 ** 2 + leg.l2 ** 2 + 2 * leg.l1 * leg.l2 * Math.cos(k));
+        const desiredY = hipPosition.y - Math.sqrt(Math.max(0.01, dist * dist - dx * dx - dz * dz));
+        const u = (p - 0.60) / 0.40;
+        const weight = Math.sin(Math.PI * u) ** 2;
+        targets[side].y = Math.max(targets[side].y, THREE.MathUtils.lerp(targets[side].y, desiredY, weight));
+      }
+      legOrient[side] = solveEgKinPlantedLeg(leg, hipPosition, targets[side], footYaw[side]);
+    }
+  } else {
+    let shift = 0;
+    let kneeLeft = 4, kneeRight = 4;
+    let width = 0.006;
+    let pelvisYaw = 0, pelvisRoll = 0, pelvisPitch = 0;
+
+    if (dancing) {
+      const bpm = anim === "HipHopDance" ? 5.8 : anim === "BoomDance" ? 6.8 : 5.0;
+      const b1 = Math.sin(elapsed * bpm);
+      const b2 = Math.cos(elapsed * bpm * 0.5);
+      const beat = 0.5 - 0.5 * Math.cos(elapsed * bpm);
+      const depth = anim === "HipHopDance" ? 48 : anim === "BoomDance" ? 42 : anim === "AllNightDance" ? 34 : 30;
+      const base = anim === "HipHopDance" ? 16 : 12;
+      shift = b2 * (anim === "AllNightDance" ? 0.042 : anim === "RhythmicDance" ? 0.036 : 0.028);
+      kneeLeft = base + (depth - base) * beat + 4 * (0.5 - 0.5 * b2);
+      kneeRight = base + (depth - base) * beat + 4 * (0.5 + 0.5 * b2);
+      width = anim === "HipHopDance" ? 0.055 : 0.035;
+      pelvisYaw = b2 * (anim === "HipHopDance" ? 0.15 : 0.11);
+      pelvisRoll = b2 * 0.055;
+      pelvisPitch = 0.025 + beat * (anim === "HipHopDance" ? 0.065 : 0.035);
+      offset.z = Math.sin(elapsed * bpm * 0.5) * 0.012 - beat * 0.012;
+
+      pose.spine = [
+        (anim === "HipHopDance" ? 0.055 : 0.015) + beat * 0.025,
+        -pelvisYaw * 0.45,
+        -pelvisRoll * 0.55,
+      ];
+      pose.chest = [
+        0.015 + beat * 0.035 + breath * 0.008,
+        -pelvisYaw * 0.65,
+        -pelvisRoll * 0.35 + b1 * 0.018,
+      ];
+      pose.upperChest = [breath * 0.012 + beat * 0.015, -pelvisYaw * 0.25, -pelvisRoll * 0.15];
+      pose.neck = [-beat * 0.025, pelvisYaw * 0.20, -pelvisRoll * 0.10];
+      pose.head = [
+        beat * (anim === "BoomDance" ? 0.075 : 0.045) - 0.015,
+        pelvisYaw * 0.35,
+        b2 * 0.035,
+      ];
+      for (const side of ["left", "right"]) {
+        const s = side === "left" ? 1 : -1;
+        pose[side + "Shoulder"] = [
+          0.015 * b1 * s,
+          s * 0.045 * b2,
+          s * (-0.035 + 0.035 * (0.5 + 0.5 * b1 * s)),
+        ];
+      }
+    } else {
+      const rate = anim === "StandClap" ? 1.15 : anim.startsWith("Talk") ? 0.95 : 0.75;
+      const phaseOffset = anim === "Wave" ? 0.6 : anim === "TalkLeftHand" ? 1.1 : anim === "TalkRightHand" ? -1.1 : 0;
+      const w = Math.sin(elapsed * rate + phaseOffset);
+      const leftWeight = 0.5 + 0.5 * w;
+      const rightWeight = 1 - leftWeight;
+      shift = w * (anim === "TalkPassionate" ? 0.022 : 0.018);
+      kneeLeft = 3.0 + 2.5 * rightWeight;
+      kneeRight = 3.0 + 2.5 * leftWeight;
+      pelvisYaw = w * 0.025;
+      pelvisRoll = w * 0.012;
+      pelvisPitch = 0.008 + Math.sin(elapsed * 1.1) * 0.006;
+      offset.z = Math.sin(elapsed * 0.63) * 0.004;
+
+      const gesture = anim === "TalkPassionate" ? 1.5 : anim.startsWith("Talk") ? 1.15 : 1;
+      add("spine", 0.004 * Math.sin(elapsed * 1.3), -pelvisYaw * 0.45, -pelvisRoll * 0.45);
+      add("chest", breath * 0.006, Math.sin(elapsed * 0.8) * 0.012 * gesture - pelvisYaw * 0.35, -pelvisRoll * 0.35);
+      pose.upperChest = [breath * 0.014, Math.sin(elapsed * 0.8 + 0.4) * 0.012 * gesture, -pelvisRoll * 0.12];
+      add("neck", breath * 0.008, Math.sin(elapsed * 0.55) * 0.012, -pelvisRoll * 0.10);
+      add("head", 0, 0, -pelvisRoll * 0.12);
+      for (const side of ["left", "right"]) {
+        const s = side === "left" ? 1 : -1;
+        const active = (side === "left" && (anim === "TalkOpen" || anim === "TalkPassionate" || anim === "TalkLeftHand")) ||
+          (side === "right" && (anim === "TalkOpen" || anim === "TalkPassionate" || anim === "TalkRightHand" || anim === "Wave"));
+        const clap = anim === "StandClap" ? 0.5 - 0.5 * Math.cos(elapsed * 7.5) : 0;
+        const protract = active ? 0.035 + 0.018 * Math.sin(elapsed * 2.7 + (s > 0 ? 0 : 1.25)) :
+          anim === "StandClap" ? 0.035 + clap * 0.025 : 0.008 * Math.sin(elapsed * 0.9 + s);
+        add(side + "Shoulder",
+          0.008 * Math.sin(elapsed * 1.2 + s),
+          -s * protract,
+          s * (0.012 * breath + (active ? 0.018 * Math.sin(elapsed * 3.4 + s) : 0)) - pelvisRoll * 0.15);
+      }
+    }
+
+    offset.x = shift;
+    pose.hips = [pelvisPitch, pelvisYaw, pelvisRoll];
+    let hipsQ = egKinQ(...pose.hips);
+
+    // Determine pelvis height from the desired knee flexion of both legs.
+    // Both ankles remain at their neutral height, keeping the soles flat.
+    const targets = {};
+    let hipHeight = 0;
+    for (const side of ["left", "right"]) {
+      const s = side === "left" ? 1 : -1;
+      const leg = st.legs[side];
+      const restHip = st.restHips.clone().add(leg.upper.position);
+      const ankle = new THREE.Vector3(
+        restHip.x + s * width,
+        restHip.y - leg.l1 - leg.l2,
+        restHip.z + (dancing ? 0 : s * 0.006)
+      );
+      targets[side] = ankle;
+      const hipOffset = leg.upper.position.clone().applyQuaternion(hipsQ);
+      const dx = ankle.x - (st.restHips.x + offset.x + hipOffset.x);
+      const dz = ankle.z - (st.restHips.z + offset.z + hipOffset.z);
+      const k = (side === "left" ? kneeLeft : kneeRight) * EGK_DEG;
+      const dist = Math.sqrt(leg.l1 * leg.l1 + leg.l2 * leg.l2 + 2 * leg.l1 * leg.l2 * Math.cos(k));
+      const vertical = Math.sqrt(Math.max(0.01, dist * dist - dx * dx - dz * dz));
+      hipHeight += (ankle.y + vertical - hipOffset.y) * 0.5;
+    }
+    if (!dancing) {
+      // Match each standing leg to its desired flexion by adjusting pelvic roll.
+      for (let iteration = 0; iteration < 3; iteration++) {
+        const heights = {};
+        for (const side of ["left", "right"]) {
+          const leg = st.legs[side];
+          const ankle = targets[side];
+          const hipOffset = leg.upper.position.clone().applyQuaternion(hipsQ);
+          const dx = ankle.x - (st.restHips.x + offset.x + hipOffset.x);
+          const dz = ankle.z - (st.restHips.z + offset.z + hipOffset.z);
+          const k = (side === "left" ? kneeLeft : kneeRight) * EGK_DEG;
+          const dist = Math.sqrt(leg.l1 ** 2 + leg.l2 ** 2 + 2 * leg.l1 * leg.l2 * Math.cos(k));
+          heights[side] = ankle.y + Math.sqrt(Math.max(0.01, dist * dist - dx * dx - dz * dz)) - hipOffset.y;
+        }
+        const separation = st.legs.left.upper.position.x - st.legs.right.upper.position.x;
+        pelvisRoll = THREE.MathUtils.clamp(pelvisRoll + (heights.left - heights.right) / separation, -0.06, 0.06);
+        pose.hips = [pelvisPitch, pelvisYaw, pelvisRoll];
+        hipsQ = egKinQ(...pose.hips);
+        hipHeight = (heights.left + heights.right) * 0.5;
+      }
+      // Recompute the final height after the last roll adjustment.
+      hipHeight = 0;
+      for (const side of ["left", "right"]) {
+        const leg = st.legs[side];
+        const ankle = targets[side];
+        const hipOffset = leg.upper.position.clone().applyQuaternion(hipsQ);
+        const dx = ankle.x - (st.restHips.x + offset.x + hipOffset.x);
+        const dz = ankle.z - (st.restHips.z + offset.z + hipOffset.z);
+        const k = (side === "left" ? kneeLeft : kneeRight) * EGK_DEG;
+        const dist = Math.sqrt(leg.l1 ** 2 + leg.l2 ** 2 + 2 * leg.l1 * leg.l2 * Math.cos(k));
+        hipHeight += (ankle.y + Math.sqrt(Math.max(0.01, dist * dist - dx * dx - dz * dz)) - hipOffset.y) * 0.5;
+      }
+    }
+    offset.y = hipHeight - st.restHips.y;
+    const pelvis = st.restHips.clone().add(offset);
+    for (const side of ["left", "right"]) {
+      const s = side === "left" ? 1 : -1;
+      const leg = st.legs[side];
+      const hipPosition = pelvis.clone().add(leg.upper.position.clone().applyQuaternion(hipsQ));
+      const yaw = s * (dancing ? 0.10 : 0.025);
+      legOrient[side] = solveEgKinPlantedLeg(leg, hipPosition, targets[side], yaw);
+      footPitch[side] = 0;
+      footYaw[side] = yaw * 0.5;
+      // Very small toe relaxation; the sole itself remains flat.
+      toePitch[side] = dancing
+        ? -0.025 * (0.5 + 0.5 * Math.sin(elapsed * 2.5 + s))
+        : -0.008 * (0.5 + 0.5 * Math.sin(elapsed * 0.9 + s));
+    }
+  }
+
+  const hipsQ = egKinQ(...pose.hips);
+  for (const side of ["left", "right"]) {
+    const leg = legOrient[side];
+    rotations.set(side + "UpperLeg", hipsQ.clone().invert().multiply(leg.upper));
+    const knee = leg.upper.clone().invert().multiply(leg.lower);
+    // The knee is a single hinge and can only flex backward.
+    const kneeEuler = new THREE.Euler().setFromQuaternion(knee, "XYZ");
+    rotations.set(side + "LowerLeg", egKinQ(THREE.MathUtils.clamp(kneeEuler.x, 0, 2.35), 0, 0));
+    const desiredFoot = egKinQ(footPitch[side], footYaw[side], 0, "YXZ");
+    rotations.set(side + "Foot", leg.lower.clone().invert().multiply(desiredFoot));
+    rotations.set(side + "Toes", egKinQ(toePitch[side], 0, 0));
+  }
+
+  // Subtle gaze and jaw motion; speech remains driven by facial expressions.
+  const talking = anim.startsWith("Talk");
+  const gazeX = Math.sin(elapsed * 0.61) * 0.045 + Math.sin(elapsed * 1.37) * 0.015;
+  const gazeY = (anim === "ThoughtfulWalk" ? 0.035 : 0) + Math.sin(elapsed * 0.83) * 0.025;
+  pose.leftEye = [gazeY, gazeX, 0];
+  pose.rightEye = [gazeY, gazeX, 0];
+  pose.jaw = [talking ? 0.012 * (0.5 + 0.5 * Math.sin(elapsed * 11.5)) :
+    0.003 * (0.5 + 0.5 * breath), 0, 0];
+
+  for (const [name, rot] of Object.entries(pose)) {
+    if (/(UpperArm|LowerArm|Hand|UpperLeg|LowerLeg|Foot|Toes)$/.test(name)) continue;
+    rotations.set(name, egKinQ(rot[0], rot[1], rot[2]));
+  }
+
+  // Animate at the authored speed within a clip, blending only across clips.
+  // A continuous low-pass filter would attenuate and delay fast gait phases.
+  const reset = vrmAnimState.boneEulers.get("__egKinBody") !== st.marker || st.anim === null || dt >= 1;
+  if (reset) {
+    st.blend = 1;
+    st.from = null;
+  } else if (st.anim !== anim) {
+    st.from = new Map([...st.current].map(([k, q]) => [k, q.clone()]));
+    st.fromOffset.copy(st.offset);
+    st.blend = 0;
+  }
+  if (st.blend < 1) {
+    st.blend = Math.min(1, st.blend + Math.max(0, dt) / 0.32);
+  }
+  const blend = st.blend * st.blend * (3 - 2 * st.blend);
+  for (const [name, q] of rotations) {
+    const node = h.getNormalizedBoneNode(name);
+    if (!node) continue;
+    const out = q.clone();
+    if (st.from && blend < 1 && st.from.has(name)) out.copy(st.from.get(name)).slerp(q, blend);
+    node.quaternion.copy(out);
+    st.current.set(name, out);
+  }
+  st.offset.copy(offset);
+  if (st.from && blend < 1) st.offset.lerpVectors(st.fromOffset, offset, blend);
+  const hips = h.getNormalizedBoneNode("hips");
+  hips.position.copy(st.restHips).add(st.offset);
+  st.anim = anim;
+  vrmAnimState.boneEulers.set("__egKinBody", st.marker);
+}
+
+function groundEgKinBody(vrm, root) {
+  const st = egKinBodyStates.get(vrm);
+  if (!st || !st.samples.length) return;
+  const hips = vrm.humanoid.getNormalizedBoneNode("hips");
+  const heights = egKinSoleHeights(st, root);
+  const lowest = Math.min(heights.left, heights.right);
+  if (!Number.isFinite(lowest)) return;
+  const target = novaRoot || root;
+  // Convert the vertical correction into the normalized hip parent's space.
+  const worldA = target.localToWorld(new THREE.Vector3(0, 0, 0));
+  const worldB = target.localToWorld(new THREE.Vector3(0, -lowest, 0));
+  const parent = hips.parent;
+  const a = parent.worldToLocal(worldA);
+  const b = parent.worldToLocal(worldB);
+  hips.position.add(b.sub(a));
+  vrm.humanoid.update();
+  root.updateMatrixWorld(true);
+}
+
 function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   if (!vrmObj || !rootObj || !rootObj.visible) return;
   const anim = state.currentAnim || "Idle";
@@ -2307,10 +2963,7 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
     pose.rightLowerLeg = [Math.abs(b2) * 0.22 + 0.05, 0, 0];
   }
 
-  for (const [bn, rot] of Object.entries(pose)) {
-    if (/(UpperArm|LowerArm|Hand)$/.test(bn)) continue;
-    setVrmBoneTarget(vrmObj, bn, rot[0], rot[1], rot[2], dt, 8.5);
-  }
+  applyEgKinBody(vrmObj, rootObj, anim, elapsed, dt, pose);
   applyEgKinArmsAndHands(vrmObj, rootObj, anim, elapsed, dt);
 
   // Facial expressions + natural auto-blinking
@@ -2344,6 +2997,7 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   }
 
   vrmObj.update(dt);
+  groundEgKinBody(vrmObj, rootObj);
   updateEgKinHair(vrmObj, rootObj, anim, elapsed, dt);
 }
 
