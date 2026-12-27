@@ -1770,6 +1770,10 @@ function enhanceEgKinMaterials(root) {
       child.material = processMat(child.material);
     }
     child.userData.origMaterial = child.material;
+    const hairMaterials = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of hairMaterials) {
+      if (material && /^Hair_MK_Hime_/i.test(material.name || "")) setupEgKinHair(root, child, material);
+    }
   });
 }
 
@@ -1795,6 +1799,419 @@ function setVrmBoneTarget(vrm, boneName, rx, ry, rz, dt, rate = 8) {
     cur.z += (rz - cur.z) * t;
   }
   node.rotation.set(cur.x, cur.y, cur.z);
+}
+
+// EG Kin normalized VRM 1.0 space: +Y up, +Z forward.
+// Left fingers point +X and right fingers point -X; both palms face -Y.
+// Verified in close-up renders: left -Z and right +Z curl fingers into the palm.
+function setVrmBoneQuaternion(vrm, boneName, quaternion, dt, rate = 8.5) {
+  const node = vrm.humanoid?.getNormalizedBoneNode(boneName);
+  if (!node) return;
+  let cur = vrmAnimState.boneEulers.get(boneName);
+  if (!cur || !cur.quaternion) {
+    cur = { quaternion: quaternion.clone() };
+    vrmAnimState.boneEulers.set(boneName, cur);
+  } else {
+    cur.quaternion.slerp(quaternion, 1 - Math.exp(-rate * dt));
+  }
+  node.quaternion.copy(cur.quaternion);
+}
+
+function egKinArmBasis(s, along, forward) {
+  const x = along.clone().normalize().multiplyScalar(s);
+  const z = forward.clone().addScaledVector(x, -forward.dot(x));
+  if (z.lengthSq() < 1e-8) z.set(0, 1, 0).addScaledVector(x, -x.y);
+  z.normalize();
+  const y = new THREE.Vector3().crossVectors(z, x).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+function egKinHandBasis(s, along, palm) {
+  const x = along.clone().normalize().multiplyScalar(s);
+  const y = palm.clone().negate().addScaledVector(x, palm.dot(x));
+  if (y.lengthSq() < 1e-8) {
+    y.set(0, 0, 1).addScaledVector(x, -x.z);
+    if (y.lengthSq() < 1e-8) y.set(0, 1, 0);
+  }
+  y.normalize();
+  const z = new THREE.Vector3().crossVectors(x, y).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+function limitEgKinDirection(base, desired, maxAngle) {
+  const a = base.clone().normalize();
+  const b = desired.clone().normalize();
+  const angle = a.angleTo(b);
+  if (angle <= maxAngle || angle < 1e-6) return b;
+  const q = new THREE.Quaternion().setFromUnitVectors(a, b);
+  return a.applyQuaternion(new THREE.Quaternion().slerp(q, maxAngle / angle));
+}
+
+const EGKIN_FINGERS = [
+  { name: "Index", curl: [0.17, 0.27, 0.16], spread: 0.105 },
+  { name: "Middle", curl: [0.23, 0.35, 0.21], spread: 0.025 },
+  { name: "Ring", curl: [0.29, 0.42, 0.25], spread: -0.050 },
+  { name: "Little", curl: [0.35, 0.48, 0.29], spread: -0.120 },
+];
+
+function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt) {
+  const h = vrm.humanoid;
+  if (!h) return;
+  root.updateMatrixWorld(true);
+  const rootInv = root.matrixWorld.clone().invert();
+  const rootQ = root.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const positionOf = (node) => node.getWorldPosition(new THREE.Vector3()).applyMatrix4(rootInv);
+  const rotationOf = (node) => rootQ.clone().multiply(node.getWorldQuaternion(new THREE.Quaternion()));
+  const torso = h.getNormalizedBoneNode("chest") || h.getNormalizedBoneNode("spine");
+  const torsoQ = torso ? rotationOf(torso) : new THREE.Quaternion();
+  const breath = Math.sin(elapsed * 1.9);
+
+  for (const side of ["left", "right"]) {
+    const s = side === "left" ? 1 : -1;
+    const V = (x, y, z) => new THREE.Vector3(s * x, y, z);
+    const upper = h.getNormalizedBoneNode(side + "UpperArm");
+    const lower = h.getNormalizedBoneNode(side + "LowerArm");
+    const hand = h.getNormalizedBoneNode(side + "Hand");
+    if (!upper || !lower || !hand) continue;
+
+    const phase = side === "left" ? 0 : 1.25;
+    let target = V(0.135, -0.460 + breath * 0.003, 0.105);
+    let pole = V(0.25, 0, -1);
+    let palm = V(-1, -0.04, -0.30);
+    let fingers = null;
+    let mode = "relaxed";
+    let curlScale = 1;
+    let spread = 0.30;
+    let fist = 0;
+    let wristFlex = 0.045 + breath * 0.018;
+    let wristSide = Math.sin(elapsed * 0.85 + phase) * 0.018;
+
+    const shoulder = positionOf(upper);
+    if (anim === "Walk" || anim === "HotWalk" || anim === "ThoughtfulWalk") {
+      const spd = anim === "HotWalk" ? 5.2 : anim === "ThoughtfulWalk" ? 3.2 : 4.4;
+      const swing = Math.sin(elapsed * spd) * s;
+      const amp = anim === "HotWalk" ? 0.125 : anim === "ThoughtfulWalk" ? 0.065 : 0.10;
+      target = V(
+        anim === "HotWalk" ? 0.14 : 0.135,
+        -0.455 + Math.max(0, swing) * 0.025,
+        (anim === "ThoughtfulWalk" ? 0.12 : 0.075) + swing * amp
+      );
+      if (anim === "ThoughtfulWalk") target.y += 0.025;
+      palm = V(-1, -0.04, -0.24 + swing * 0.12);
+      wristFlex = 0.055 + Math.sin(elapsed * spd - 0.65) * s * 0.035;
+      curlScale = anim === "ThoughtfulWalk" ? 1.12 : 1.0;
+    } else if (anim === "Wave" && side === "right") {
+      const w = Math.sin(elapsed * 6.5);
+      target = V(0.25 + w * 0.025, 0.16, 0.13);
+      pole = V(1, -0.65, -0.15);
+      palm = V(-0.08, 0.02, 1);
+      fingers = V(0.10 + w * 0.20, 1, 0.02);
+      mode = "wave";
+      curlScale = 0.25;
+      spread = 1.0;
+      wristFlex = 0;
+    } else if (anim.startsWith("Talk")) {
+      const active = anim === "TalkOpen" || anim === "TalkPassionate" ||
+        (anim === "TalkLeftHand" && side === "left") ||
+        (anim === "TalkRightHand" && side === "right");
+      if (active) {
+        const k = anim === "TalkPassionate" ? 1.35 : 1;
+        const g1 = Math.sin(elapsed * 3.4 + phase);
+        const g2 = Math.cos(elapsed * 2.7 + phase);
+        target = V(0.16 + g2 * 0.025 * k, -0.245 + g1 * 0.045 * k, 0.285 + g2 * 0.025 * k);
+        pole = V(0.65, -1, -0.45);
+        palm = anim === "TalkOpen"
+          ? V(-0.40 + g2 * 0.10, 0.88, 0.22)
+          : V(-0.65 + g2 * 0.16, 0.62 + g1 * 0.12, 0.38);
+        fingers = V(-0.16 + g2 * 0.08, 0.22 + g1 * 0.12, 1);
+        mode = "talk";
+        curlScale = 0.48 + 0.13 * (0.5 + 0.5 * g1);
+        spread = 0.65 + 0.15 * g2;
+        wristFlex = 0.025 * g1 * k;
+      }
+    } else if (anim === "StandClap") {
+      const open = 0.5 - 0.5 * Math.cos(elapsed * 7.5);
+      target = V(0.022 + open * 0.125 - Math.abs(shoulder.x), -0.145, 0.335);
+      pole = V(1, -0.85, -0.25);
+      palm = V(-1, 0, 0);
+      fingers = V(-0.08, 0.72, 0.69);
+      mode = "clap";
+      curlScale = 0.52;
+      spread = 0.12;
+      wristFlex = 0;
+    } else if (anim.includes("Dance")) {
+      const bpm = anim === "HipHopDance" ? 5.8 : anim === "BoomDance" ? 6.8 : 5.0;
+      const b1 = Math.sin(elapsed * bpm);
+      const b2 = Math.cos(elapsed * bpm * 0.5);
+      const alt = b2 * s;
+      mode = "dance";
+      pole = V(0.8, -0.8, -0.4);
+      if (anim === "AllNightDance") {
+        target = V(0.24 + 0.035 * b1, -0.10 + 0.19 * alt, 0.23 + 0.035 * b1);
+        palm = V(-0.35, 0.25, 0.90);
+        fingers = V(0.20, 0.75 + 0.15 * alt, 0.45);
+      } else if (anim === "BoomDance") {
+        target = V(0.17 + 0.025 * b2, -0.16 + 0.12 * b1 * s, 0.29 + 0.035 * alt);
+        palm = V(-0.75, -0.35, 0.45);
+        fingers = V(-0.10, 0.55, 0.83);
+      } else if (anim === "HipHopDance") {
+        target = V(0.20 + 0.045 * alt, -0.27 + 0.075 * b1, 0.25 + 0.06 * alt);
+        palm = V(-0.55, -0.65, 0.40);
+        fingers = V(-0.20, 0.05 + 0.15 * b1, 1);
+      } else {
+        target = V(0.23 + 0.055 * b2, -0.18 + 0.10 * Math.sin(elapsed * bpm * 0.5 + phase), 0.27);
+        palm = V(-0.40, 0.55 + 0.25 * b1, 0.60);
+        fingers = V(0.15 * alt, 0.35, 0.92);
+      }
+      const groove = 0.5 + 0.5 * Math.sin(elapsed * bpm * 0.5 + phase);
+      fist = anim === "BoomDance" ? 0.45 + 0.50 * groove :
+        anim === "HipHopDance" ? 0.30 + 0.55 * groove :
+        anim === "AllNightDance" ? 0.10 + 0.65 * groove : 0.05 + 0.45 * groove;
+      curlScale = 0.45;
+      spread = THREE.MathUtils.lerp(0.85, 0.15, fist);
+      palm.applyAxisAngle(new THREE.Vector3(0, 0, 1), Math.sin(elapsed * bpm + phase) * 0.12 * s);
+      wristFlex = Math.sin(elapsed * bpm + phase) * 0.065;
+      wristSide = Math.cos(elapsed * bpm * 0.5 + phase) * 0.045;
+    }
+
+    // Solve a two-bone arm chain in the character's torso space.
+    target.applyQuaternion(torsoQ);
+    pole.applyQuaternion(torsoQ);
+    palm.applyQuaternion(torsoQ);
+    if (fingers) fingers.applyQuaternion(torsoQ);
+
+    const l1 = lower.position.length();
+    const l2 = hand.position.length();
+    const dir = target.clone().normalize();
+    const dist = THREE.MathUtils.clamp(target.length(), Math.abs(l1 - l2) + 0.001, l1 + l2 - 0.002);
+    const along = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+    const height = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+    const bend = pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize();
+    const elbow = dir.clone().multiplyScalar(along).addScaledVector(bend, height);
+    const wrist = dir.clone().multiplyScalar(dist);
+    const upperDir = elbow.clone().normalize();
+    const foreDir = wrist.clone().sub(elbow).normalize();
+    const forward = bend.clone().negate();
+
+    const upperQ = egKinArmBasis(s, upperDir, forward);
+    let handDir;
+    if (fingers) {
+      handDir = limitEgKinDirection(foreDir, fingers, mode === "clap" ? 0.85 : 0.65);
+    } else {
+      handDir = foreDir.clone()
+        .addScaledVector(palm, Math.sin(wristFlex))
+        .addScaledVector(V(0, 0, 1), wristSide)
+        .normalize();
+    }
+    if (fingers && (wristFlex || wristSide)) {
+      const sideAxis = new THREE.Vector3().crossVectors(palm, handDir).normalize();
+      handDir.addScaledVector(palm, wristFlex).addScaledVector(sideAxis, wristSide).normalize();
+      handDir = limitEgKinDirection(foreDir, handDir, mode === "clap" ? 0.85 : 0.65);
+    }
+
+    const handQ = egKinHandBasis(s, handDir, palm);
+    // Distribute pronation/supination between the forearm and wrist.
+    const neutralForeQ = egKinArmBasis(s, foreDir, forward);
+    const neutralPalm = new THREE.Vector3(0, -1, 0).applyQuaternion(neutralForeQ);
+    const desiredPalm = new THREE.Vector3(0, -1, 0).applyQuaternion(handQ);
+    const p0 = neutralPalm.addScaledVector(foreDir, -neutralPalm.dot(foreDir)).normalize();
+    const p1 = desiredPalm.clone().addScaledVector(foreDir, -desiredPalm.dot(foreDir));
+    if (p1.lengthSq() < 1e-8) p1.copy(p0);
+    p1.normalize();
+    const twist = Math.atan2(new THREE.Vector3().crossVectors(p0, p1).dot(foreDir), p0.dot(p1));
+    const forePalm = p0.applyAxisAngle(foreDir, twist * 0.65);
+    const lowerQ = egKinHandBasis(s, foreDir, forePalm);
+
+    setVrmBoneQuaternion(vrm, side + "UpperArm", rotationOf(upper.parent).invert().multiply(upperQ), dt);
+    setVrmBoneQuaternion(vrm, side + "LowerArm", upperQ.clone().invert().multiply(lowerQ), dt);
+    setVrmBoneQuaternion(vrm, side + "Hand", lowerQ.clone().invert().multiply(handQ), dt);
+
+    EGKIN_FINGERS.forEach((f, i) => {
+      const micro = 0.030 * Math.sin(elapsed * 1.9 - i * 0.42 + phase) +
+        0.012 * Math.sin(elapsed * 0.73 + i * 1.3 + phase);
+      let gesture = 0;
+      if (mode === "talk") gesture = 0.055 * Math.sin(elapsed * 3.4 - i * 0.48 + phase);
+      if (mode === "wave") gesture = 0.045 * Math.sin(elapsed * 6.5 - i * 0.45);
+      if (mode === "dance") gesture = 0.035 * Math.sin(elapsed * 5.0 - i * 0.4 + phase);
+      ["Proximal", "Intermediate", "Distal"].forEach((joint, j) => {
+        const soft = f.curl[j] * curlScale;
+        const closed = [0.78, 1.12, 0.72][j] + i * 0.035;
+        const curl = Math.max(0.025, THREE.MathUtils.lerp(soft, closed, fist) + micro + gesture);
+        const fan = j === 0 ? f.spread * spread * (1 - fist * 0.65) : 0;
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -s * fan, -s * curl, "XYZ"));
+        setVrmBoneQuaternion(vrm, side + f.name + joint, q, dt);
+      });
+    });
+
+    const thumbDir = V(0.70710678, 0, 0.70710678).normalize();
+    const palmAxis = new THREE.Vector3(0, -1, 0);
+    const thumbCurlAxis = new THREE.Vector3().crossVectors(thumbDir, palmAxis).normalize();
+    const opposeDir = V(-0.25, -0.65, -0.72).normalize();
+    const thumbOpposeAxis = new THREE.Vector3().crossVectors(thumbDir, opposeDir).normalize();
+    const thumbMicro = 0.025 * Math.sin(elapsed * 1.9 + phase + 0.6);
+    const thumbOpen = mode === "wave" ? -0.10 : mode === "talk" ? -0.035 : 0;
+    const opposition = THREE.MathUtils.lerp(mode === "relaxed" ? 0.16 : 0.10, 0.48, fist) + thumbOpen;
+    const thumbQ = new THREE.Quaternion().setFromAxisAngle(thumbOpposeAxis, opposition + thumbMicro);
+    setVrmBoneQuaternion(vrm, side + "ThumbMetacarpal", thumbQ, dt);
+    setVrmBoneQuaternion(vrm, side + "ThumbProximal",
+      new THREE.Quaternion().setFromAxisAngle(thumbCurlAxis, THREE.MathUtils.lerp(0.16, 0.42, fist) + thumbMicro), dt);
+    setVrmBoneQuaternion(vrm, side + "ThumbDistal",
+      new THREE.Quaternion().setFromAxisAngle(thumbCurlAxis, THREE.MathUtils.lerp(0.20, 0.48, fist) + thumbMicro), dt);
+  }
+}
+
+// Hair UV.y runs from 0 at each root to 1 at each tip in both HD and mobile VRMs.
+const egKinHairMotion = new WeakMap();
+
+function installEgKinHairShader(material, motion) {
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, motion.uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", [
+        "#include <common>",
+        "uniform float uHairTime;",
+        "uniform float uHairSwayX;",
+        "uniform float uHairSwayZ;",
+        "uniform float uHairBounce;",
+        "uniform mat3 uHairBasis;"
+      ].join("\n"))
+      .replace("#include <skinning_vertex>", [
+        "#include <skinning_vertex>",
+        "{",
+        "  float hairAlong = smoothstep(0.06, 1.0, uv.y);",
+        "  float hairDrop = smoothstep(1.69, 1.30, position.y);",
+        "  float hairWeight = hairAlong * hairAlong * mix(0.28, 1.0, hairDrop);",
+        "  float hairPhase = position.x * 17.0 + position.z * 9.0 + uv.y * 3.2;",
+        "  vec3 hairOffset = vec3(",
+        "    uHairSwayX + 0.0045 * sin(uHairTime * 1.65 + hairPhase),",
+        "    uHairBounce + 0.0012 * sin(uHairTime * 2.1 + hairPhase),",
+        "    uHairSwayZ + 0.0035 * cos(uHairTime * 1.27 + hairPhase * 0.8)",
+        "  );",
+        "  transformed += uHairBasis * (hairOffset * hairWeight);",
+        "}"
+      ].join("\n"));
+  };
+  material.customProgramCacheKey = () => "egkin-hair-sway-v1";
+  material.needsUpdate = true;
+}
+
+function setupEgKinHair(root, mesh, material) {
+  if (!/^Hair_MK_Hime_/i.test(material.name || "")) return;
+  let motion = egKinHairMotion.get(root);
+  if (!motion) {
+    motion = {
+      uniforms: {
+        uHairTime: { value: 0 },
+        uHairSwayX: { value: 0 },
+        uHairSwayZ: { value: 0 },
+        uHairBounce: { value: 0 },
+        uHairBasis: { value: new THREE.Matrix3() },
+      },
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      prevQ: new THREE.Quaternion(),
+      prevPos: new THREE.Vector3(),
+      initialized: false,
+    };
+    egKinHairMotion.set(root, motion);
+    root.userData.hairMotion = motion;
+  }
+  installEgKinHairShader(material, motion);
+  const basisMatrix = new THREE.Matrix4();
+  const updateBasis = () => {
+    root.updateWorldMatrix(true, false);
+    mesh.updateWorldMatrix(true, false);
+    basisMatrix.copy(mesh.matrixWorld).invert().multiply(root.matrixWorld);
+    motion.uniforms.uHairBasis.value.setFromMatrix4(basisMatrix);
+  };
+  mesh.onBeforeRender = updateBasis;
+  mesh.onBeforeShadow = updateBasis;
+
+  const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  const distance = new THREE.MeshDistanceMaterial();
+  installEgKinHairShader(depth, motion);
+  installEgKinHairShader(distance, motion);
+  mesh.customDepthMaterial = depth;
+  mesh.customDistanceMaterial = distance;
+  const holo = holoNovaMaterial.clone();
+  installEgKinHairShader(holo, motion);
+  mesh.userData.hairHoloMaterial = holo;
+  mesh.userData.hairAuxMaterials = [depth, distance, holo];
+}
+
+function updateEgKinHair(vrm, root, anim, elapsed, dt) {
+  const motion = egKinHairMotion.get(root);
+  const head = vrm.humanoid?.getNormalizedBoneNode("head");
+  if (!motion || !head) return;
+  root.updateMatrixWorld(true);
+  const q = root.getWorldQuaternion(new THREE.Quaternion()).invert()
+    .multiply(head.getWorldQuaternion(new THREE.Quaternion()));
+  const p = head.getWorldPosition(new THREE.Vector3()).applyMatrix4(root.matrixWorld.clone().invert());
+  const u = motion.uniforms;
+  u.uHairTime.value = elapsed;
+
+  if (!motion.initialized || dt <= 0 || dt > 0.25) {
+    motion.prevQ.copy(q);
+    motion.prevPos.copy(p);
+    motion.initialized = true;
+    if (dt > 0.25) {
+      motion.pos.set(0, 0, 0);
+      motion.vel.set(0, 0, 0);
+      u.uHairSwayX.value = 0;
+      u.uHairSwayZ.value = 0;
+      u.uHairBounce.value = 0;
+    }
+    return;
+  }
+
+  const delta = q.clone().multiply(motion.prevQ.clone().invert()).normalize();
+  if (delta.w < 0) delta.set(-delta.x, -delta.y, -delta.z, -delta.w);
+  const sinHalf = Math.sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+  const angle = 2 * Math.atan2(sinHalf, delta.w);
+  const angular = new THREE.Vector3(delta.x, delta.y, delta.z);
+  if (sinHalf > 1e-7) angular.multiplyScalar(angle / sinHalf / dt);
+  else angular.set(0, 0, 0);
+  const verticalVelocity = (p.y - motion.prevPos.y) / dt;
+  motion.prevQ.copy(q);
+  motion.prevPos.copy(p);
+
+  const target = new THREE.Vector3(
+    -angular.y * 0.025 + angular.z * 0.012,
+    -verticalVelocity * 0.035,
+    angular.x * 0.025
+  );
+  if (anim.includes("Dance")) {
+    const bpm = anim === "HipHopDance" ? 5.8 : anim === "BoomDance" ? 6.8 : 5.0;
+    target.x += Math.sin(elapsed * bpm * 0.5 - 0.5) * 0.018;
+    target.y += Math.sin(elapsed * bpm * 2.0) * 0.004;
+    target.z += Math.cos(elapsed * bpm - 0.4) * 0.009;
+  } else if (anim === "Walk" || anim === "HotWalk" || anim === "ThoughtfulWalk") {
+    const spd = anim === "HotWalk" ? 5.2 : anim === "ThoughtfulWalk" ? 3.2 : 4.4;
+    target.x += Math.sin(elapsed * spd - 0.6) * 0.009;
+    target.y += Math.cos(elapsed * spd * 2.0) * 0.003;
+    target.z += -0.006 + Math.sin(elapsed * spd * 2.0 - 0.5) * 0.006;
+  } else if (anim.startsWith("Talk")) {
+    target.x += Math.sin(elapsed * 2.7) * 0.009;
+    target.z += Math.sin(elapsed * 3.4 - 0.5) * 0.005;
+  }
+  target.x = THREE.MathUtils.clamp(target.x, -0.035, 0.035);
+  target.y = THREE.MathUtils.clamp(target.y, -0.012, 0.012);
+  target.z = THREE.MathUtils.clamp(target.z, -0.025, 0.025);
+
+  const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+  const step = dt / steps;
+  const acceleration = new THREE.Vector3();
+  for (let i = 0; i < steps; i++) {
+    acceleration.copy(target).sub(motion.pos).multiplyScalar(65).addScaledVector(motion.vel, -10.5);
+    motion.vel.addScaledVector(acceleration, step);
+    motion.pos.addScaledVector(motion.vel, step);
+  }
+  motion.pos.x = THREE.MathUtils.clamp(motion.pos.x, -0.040, 0.040);
+  motion.pos.y = THREE.MathUtils.clamp(motion.pos.y, -0.015, 0.015);
+  motion.pos.z = THREE.MathUtils.clamp(motion.pos.z, -0.030, 0.030);
+  u.uHairSwayX.value = motion.pos.x;
+  u.uHairBounce.value = motion.pos.y;
+  u.uHairSwayZ.value = motion.pos.z;
 }
 
 function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
@@ -1891,8 +2308,10 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   }
 
   for (const [bn, rot] of Object.entries(pose)) {
+    if (/(UpperArm|LowerArm|Hand)$/.test(bn)) continue;
     setVrmBoneTarget(vrmObj, bn, rot[0], rot[1], rot[2], dt, 8.5);
   }
+  applyEgKinArmsAndHands(vrmObj, rootObj, anim, elapsed, dt);
 
   // Facial expressions + natural auto-blinking
   const em = vrmObj.expressionManager;
@@ -1925,6 +2344,7 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   }
 
   vrmObj.update(dt);
+  updateEgKinHair(vrmObj, rootObj, anim, elapsed, dt);
 }
 
 function avatarFamily(id) {
@@ -1962,6 +2382,7 @@ function disposeVrm(vrm, root) {
     if (child.skeleton) skeletons.add(child.skeleton);
     addMaterial(child.material);
     addMaterial(child.userData.origMaterial);
+    if (child.userData.hairAuxMaterials) child.userData.hairAuxMaterials.forEach(addMaterial);
     if (child.userData.sourceMaterials) addMaterial(child.userData.sourceMaterials);
   });
   for (const m of materials) {
@@ -2316,7 +2737,7 @@ function setHologramMode(enabled) {
   if (novaRoot) {
     novaRoot.traverse((child) => {
       if (child.isMesh && child.userData.origMaterial) {
-        child.material = enabled ? holoNovaMaterial : child.userData.origMaterial;
+        child.material = enabled ? (child.userData.hairHoloMaterial || holoNovaMaterial) : child.userData.origMaterial;
       }
     });
   }
