@@ -3015,7 +3015,11 @@ function faceIsSpeaking() {
 
 function faceContext(anim) {
   if (typeof nav !== "undefined") {
-    if (nav.furniture && nav.weight > 0.35) return nav.furniture === "bed" ? "bed" : "sit";
+    if (nav.furniture && nav.weight > 0.35) {
+      if (nav.furniture !== "bed") return "sit";
+      // Sitting on the bed edge is relaxed; only lying down is sleepy.
+      return bedSeq.active && bedSeq.stage === "lie" ? "bed" : bedSeq.active ? "sit" : "bed";
+    }
     if (nav.phase === "walk") return anim === "HotWalk" || anim === "ThoughtfulWalk" ? anim : "walk";
   }
   if (anim === "SitRelaxed" || anim === "SitChair") return "sit";
@@ -3523,7 +3527,8 @@ function applyLoadedAvatar(target) {
       else if (novaActions.has("Idle")) playAnimation("Idle", true);
     } finally { navInternalAnim = false; }
   }
-  if (nav.furniture && navEnsureCalibration()) navApplyTransitionRoot();
+  if (nav.furniture === "bed" && bedSeq.active) bedPlaceRoot();
+  else if (nav.furniture && navEnsureCalibration()) navApplyTransitionRoot();
   setHologramMode(state.hologramMode);
   sync2DHUD();
   redrawCenterScreen();
@@ -4455,8 +4460,9 @@ const NAV_TARGETS = {
   sofa: { key: "loungePod", label: "Sofa", pose: "SitRelaxed" },
   chair: { key: "commanderChair", label: "Chair", pose: "SitChair" },
   bed: { key: "bed", label: "Bed", pose: "LieDown" },
+  bedSit: { key: "bed", label: "Bed", pose: "BedSit" },
 };
-const NAV_POSE_LABELS = { SitRelaxed: "Sitting (Sofa)", SitChair: "Sitting (Chair)", LieDown: "Lying Down" };
+const NAV_POSE_LABELS = { SitRelaxed: "Sitting (Sofa)", SitChair: "Sitting (Chair)", LieDown: "Lying Down", BedSit: "Sitting (Bed)" };
 const nav = {
   phase: "free", request: null, furniture: null, action: "center",
   weight: 0, path: [], pathIndex: 0, approach: null,
@@ -5477,7 +5483,7 @@ function navApproachCandidates(f) {
       const edge = side < 0 ? f.uMin : f.uMax;
       for (const dz of [0, -0.35, 0.35]) add(edge + side * 0.36, mid + dz, Math.abs(dz) * 0.5);
     }
-    add(0, f.fMax + 0.38, 1.5);
+    // Side edges only: Nova sits on the side of the mattress, never climbs over the foot.
   } else {
     const front = Math.max(f.front, f.fMax);
     add(0, front + 0.34, 0);
@@ -5526,6 +5532,9 @@ function navSetAnim(name) {
 }
 
 function navDisplayAnimation() {
+  if (nav.furniture === "bed" && bedSeq.active && nav.weight > 0.001) {
+    return bedSeq.stage === "lie" || bedSeq.stage === "recline" ? "LieDown" : "BedSit";
+  }
   if (nav.furniture && nav.weight > 0.001) {
     const target = Object.values(NAV_TARGETS).find((t) => t.key === nav.furniture);
     if (target) return target.pose;
@@ -5538,15 +5547,20 @@ function navSyncUI() {
   if (!status) return;
   let label = "Center";
   if (nav.action === "floor") label = nav.request?.presenter ? "Monitor" : "Floor";
+  else if (nav.action === "bedSit") label = "Bed (Sit)";
+  else if (nav.action === "bed") label = "Bed (Lie Down)";
   else if (NAV_TARGETS[nav.action]) label = NAV_TARGETS[nav.action].label;
   if (nav.phase === "walk") label = "Walking to " + label;
   else if (nav.phase === "turn") label = "Turning";
+  else if (nav.furniture === "bed" && bedSeq.active && ["enter", "rest", "exit"].includes(nav.phase)) {
+    label = { sitDown: "Sitting on bed", sit: "Bed (Sit)", recline: "Lying down", lie: "Bed (Lie Down)", sitUp: "Sitting up", standUp: "Standing up" }[bedSeq.stage] || label;
+  }
   else if (nav.phase === "enter") label = nav.furniture === "bed" ? "Lying down" : "Sitting down";
   else if (nav.phase === "exit") label = "Standing up";
   else if (nav.phase === "free" && nav.action === "stand") label = "Standing";
   if (status.textContent !== label) status.textContent = label;
   document.querySelectorAll("[data-nova-move]").forEach((b) => {
-    const active = b.dataset.novaMove === nav.action;
+    const active = b.dataset.novaMove === nav.action && !(nav.furniture === "bed" && bedSeq.active && bedSeq.exitStand);
     b.classList.toggle("active", active);
     b.setAttribute("aria-pressed", String(active));
   });
@@ -5643,6 +5657,21 @@ function navPlan() {
     nav.path = choice.path;
     nav.approach = choice.local.clone();
     nav.targetMatrix = navMatrix(f.node);
+    if (f.key === "bed") {
+      // Walk to the standing spot beside the mattress edge used for the edge sit.
+      bedSeq.side = bedChooseSide(f, choice.local);
+      bedSeq.avatarCal = null;
+      bedEnsureCalibrations(f);
+      const local = bedStandLocal(f);
+      const p = navToRoom(f.node, local);
+      p.y = 0;
+      const obstacles = navObstacles();
+      const goal = navBlocked(p, obstacles, 0.18) ? navNearestFree(p, obstacles, 0.18, 0.6) : p;
+      const path = navFindPath(novaRoot.position, goal, obstacles);
+      nav.approach = navFromRoom(f.node, goal);
+      nav.destination = goal.clone();
+      nav.path = path || [goal.clone()];
+    }
   }
   nav.pathIndex = 0;
 }
@@ -5678,6 +5707,10 @@ function novaMoveTo(type, point = null) {
   if (type === "floor") navShowMarker(req.point);
   else navMarker.visible = false;
 
+  if (nav.furniture === "bed" && bedSeq.active) {
+    bedRequest(req);
+    return true;
+  }
   if (nav.furniture) {
     const key = NAV_TARGETS[type]?.key;
     if (key === nav.furniture && (nav.phase === "rest" || nav.phase === "enter")) {
@@ -5697,6 +5730,10 @@ function novaMoveTo(type, point = null) {
 function navInterceptAnimation(name) {
   if (navInternalAnim) return false;
   monInterrupt();
+  if (nav.furniture === "bed" && bedSeq.active) {
+    bedRequest({ type: "stand", anim: name });
+    return true;
+  }
   if (nav.furniture) {
     nav.request = { type: "stand", anim: name };
     if (nav.phase !== "exit") navBeginExit();
@@ -5715,6 +5752,9 @@ function navInterceptAnimation(name) {
 }
 
 function navReset() {
+  bedSeq.active = false;
+  bedSeq.stage = null;
+  bedSeq.after = null;
   monInterrupt();
   const wasUsed = nav.used;
   nav.phase = "free";
@@ -5806,6 +5846,10 @@ function navArrive() {
   else {
     const f = navFurniture(NAV_TARGETS[req.type].key);
     nav.finalYaw = navNodeYaw(f.node, f.yaw);
+    if (f.key === "bed") {
+      bedSeq.side = bedChooseSide(f, nav.approach || navFromRoom(f.node, novaRoot.position));
+      nav.finalYaw = navNodeYaw(f.node, bedOutwardLocalYaw(f, bedSeq.side));
+    }
   }
 }
 
@@ -5823,6 +5867,8 @@ function updateNovaNavigation(dt) {
     if (nav.furniture || nav.phase !== "free") {
       const p = novaRoot.position.clone();
       const wasFurniture = !!nav.furniture;
+      bedSeq.active = false;
+      bedSeq.stage = null;
       navFinishStanding();
       nav.phase = "free";
       nav.request = null;
@@ -5890,13 +5936,17 @@ function updateNovaNavigation(dt) {
     if (req && NAV_TARGETS[req.type] && req.type !== "center") {
       const f = navFurniture(NAV_TARGETS[req.type].key);
       nav.finalYaw = navNodeYaw(f.node, f.yaw);
+      if (f.key === "bed") nav.finalYaw = navNodeYaw(f.node, bedOutwardLocalYaw(f, bedSeq.side));
     }
     const diff = navTurn(nav.finalYaw || 0, dt, 6.5);
     const ground = navGroundHeight(novaRoot.position);
     novaRoot.position.y += (ground - novaRoot.position.y) * (1 - Math.exp(-14 * dt));
     if (diff < 0.015) {
       novaRoot.position.y = ground;
-      if (req && (req.type === "sofa" || req.type === "chair" || req.type === "bed")) {
+      if (req && bedIsType(req.type)) {
+        nav.furniture = "bed";
+        bedBegin(navFurniture("bed"));
+      } else if (req && (req.type === "sofa" || req.type === "chair")) {
         nav.furniture = NAV_TARGETS[req.type].key;
         const f = navFurniture(nav.furniture);
         nav.approach = navFromRoom(f.node, novaRoot.position);
@@ -5912,6 +5962,9 @@ function updateNovaNavigation(dt) {
         navMarker.visible = false;
       }
     }
+  } else if (nav.furniture === "bed" && bedSeq.active && ["enter", "rest", "exit"].includes(nav.phase)) {
+    bedAdvance(dt);
+    if (bedSeq.active) bedPlaceRoot();
   } else if (nav.phase === "enter") {
     nav.weight = Math.min(1, nav.weight + dt / nav.enterDuration);
     navApplyTransitionRoot();
@@ -6039,6 +6092,7 @@ function navMeshyOrient(name, upChild, leftName, rightName, upDir, leftDir, weig
 }
 
 function navApplyMeshyPose() {
+  if (b1Root && nav.furniture === "bed" && bedSeq.active) { bedApplyMeshyPose(); return; }
   if (!b1Root || !nav.furniture || nav.weight <= 0 || !navEnsureCalibration()) return;
   const f = navFurniture(nav.furniture), cal = nav.calibration;
   const w = navSmooth(nav.weight);
@@ -6105,6 +6159,7 @@ function navApplyMeshyPose() {
 }
 
 function navApplyVrmPose(vrm, root, dt, elapsed) {
+  if (nav.furniture === "bed" && bedSeq.active && vrm === navActiveVrm()) { bedApplyVrm(vrm, root, elapsed); return; }
   if (!nav.furniture || nav.weight <= 0 || vrm !== navActiveVrm()) return;
   if (!navEnsureCalibration()) return;
   const f = navFurniture(nav.furniture);
@@ -6241,6 +6296,576 @@ function navLightTarget() {
     target.lerp(body, w);
   }
   return target;
+}
+
+
+// ---------- Bed: grounded sit on the edge, pivot & recline, sit up ----------
+// Stages: sitDown (stand -> edge sit), sit (rest), recline (edge sit -> lie),
+// lie (rest), sitUp (lie -> edge sit), standUp (edge sit -> stand).
+// The pelvis stays supported the whole time: feet stay on the floor while the
+// hips drop onto the mattress edge, and once seated the hips never leave it.
+const bedSeq = {
+  active: false, stage: null, t: 0, want: "sit", side: -1, sf: 0,
+  avatar: null, meshy: false, standSnap: null, meshyStand: null,
+  sit: null, lie: null, lieMeshy: null, after: null, exitStand: false,
+  standLocal: null, standYawLocal: 0, hipStand: 0.95, samples: [],
+};
+const BED_MESHY_BONES = ["Hips", "Spine02", "Spine01", "Spine", "neck", "Head",
+  "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot",
+  "LeftArm", "LeftForeArm", "RightArm", "RightForeArm"];
+const bedIsType = (type) => type === "bed" || type === "bedSit";
+const bedLerpAngle = (a, b, t) => a + navAngle(b - a) * t;
+
+function bedOutwardLocalYaw(f, side) {
+  return f.yaw + side * Math.PI / 2;
+}
+
+function bedRoomPoint(f, u, fwd, y) {
+  return navToRoom(f.node, navLocal(f, u, fwd, y));
+}
+
+function bedEdge(f, side) {
+  return side < 0 ? f.uMin : f.uMax;
+}
+
+// Lowest sampled skin point (room Y) of the named body parts.
+function bedLowest(samples, re, rootY) {
+  let low = Infinity;
+  for (const s of samples) if (re.test(s.name)) low = Math.min(low, s.p.y);
+  return Number.isFinite(low) ? low + rootY : null;
+}
+
+function bedCaptureStand() {
+  const vrm = navActiveVrm();
+  bedSeq.meshy = !vrm;
+  bedSeq.avatar = vrm || b1Root;
+  if (vrm) {
+    bedSeq.standSnap = navSnapshot(vrm);
+    const samples = navSampleBody(vrm, vrm.scene);
+    bedSeq.standSoles = bedLowest(samples, /(Foot|Toes)$/, 0) ?? 0;
+    const hips = navBonePos(vrm, "hips");
+    bedSeq.hipStand = hips.y - novaRoot.position.y;
+  } else {
+    bedSeq.standSnap = null;
+    bedSeq.hipStand = 0.92;
+    bedSeq.standSoles = 0;
+  }
+}
+
+function bedApplyStandSnap(vrm) {
+  if (bedSeq.standSnap) navRestore(vrm, bedSeq.standSnap);
+}
+
+// Sitting pose on the bed edge, hip bone at the novaRoot origin, facing +Z (outward).
+function bedPoseSitVrm(vrm, root, cal, elapsed = 0) {
+  const h = vrm.humanoid;
+  for (const name of Object.keys(h.humanBones)) {
+    const b = h.getNormalizedBoneNode(name);
+    if (b) b.quaternion.identity();
+  }
+  h.getNormalizedBoneNode("hips").position.set(0, 0, 0);
+  const breath = Math.sin(elapsed * 1.6);
+  const lean = cal.lean ?? -0.06;
+  navSet(vrm, "hips", lean * 0.4, 0, 0);
+  navSet(vrm, "spine", lean * 0.3, 0, 0);
+  navSet(vrm, "chest", lean * 0.3 + breath * 0.007, 0, 0);
+  navSet(vrm, "upperChest", breath * 0.005, 0, 0);
+  navSet(vrm, "neck", -lean * 0.3, 0, 0);
+  navSet(vrm, "head", -lean * 0.4 + Math.sin(elapsed * 0.7) * 0.012, Math.sin(elapsed * 0.43) * 0.05, 0);
+  for (const side of ["left", "right"]) {
+    const s = side === "left" ? 1 : -1;
+    const spread = s * 0.07;
+    const a = cal.thigh ?? 0;
+    const upperDir = new THREE.Vector3(Math.sin(spread), Math.sin(a), Math.cos(a) * Math.cos(spread)).normalize();
+    const hinge = new THREE.Vector3(Math.cos(spread), 0, -Math.sin(spread));
+    navSetAbs(vrm, side + "UpperLeg", egKinSegmentQ(upperDir, hinge));
+    const lowerAngle = cal.lower?.[side] ?? 0;
+    const lowerDir = new THREE.Vector3(Math.sin(spread) * 0.3, -Math.cos(lowerAngle), Math.sin(lowerAngle)).normalize();
+    navSetAbs(vrm, side + "LowerLeg", egKinSegmentQ(lowerDir, hinge));
+    navSetAbs(vrm, side + "Foot", egKinQ(cal.foot?.[side] ?? 0, spread * 0.5, 0, "YXZ"));
+    navSet(vrm, side + "Toes", 0, 0, 0);
+  }
+  navSet(vrm, "leftShoulder", 0, 0, -0.035);
+  navSet(vrm, "rightShoulder", 0, 0, 0.035);
+  navSet(vrm, "leftEye", Math.sin(elapsed * 0.61) * 0.018, Math.sin(elapsed * 0.47) * 0.045, 0);
+  navSet(vrm, "rightEye", Math.sin(elapsed * 0.61) * 0.018, Math.sin(elapsed * 0.47) * 0.045, 0);
+  novaRoot.updateMatrixWorld(true);
+  applyEgKinArmsAndHands(vrm, root, "SitRelaxed", elapsed, 1, true);
+  h.update();
+  novaRoot.updateMatrixWorld(true);
+}
+
+function bedCalibrateSitVrm(vrm, root, f, side, sf) {
+  const saved = navSnapshot(vrm);
+  const savedPos = novaRoot.position.clone(), savedQ = novaRoot.quaternion.clone();
+  novaRoot.quaternion.identity();
+  novaRoot.position.set(0, 0, 0);
+  novaRoot.updateMatrixWorld(true);
+  const floor = -navFloorUnder(f.node);
+  const edge = bedEdge(f, side);
+  const cal = { sit: true, side, sf, lean: -0.06, thigh: -0.04, lower: { left: 0, right: 0 }, foot: { left: 0, right: 0 }, u: 0, y: 0, z: sf };
+
+  // Seat the hips a little in from the mattress edge, where the surface is flat.
+  let bestU = edge - side * 0.17, bestSurface = null;
+  for (let inset = 0.10; inset <= 0.30; inset += 0.02) {
+    const u = edge - side * inset;
+    const s = navSurface(f, u, sf);
+    if (s !== null && s >= f.mattress - 0.035) { bestU = u; bestSurface = s; break; }
+  }
+  if (bestSurface === null) bestSurface = navSurface(f, bestU, sf) ?? f.mattress;
+  cal.u = bestU;
+  cal.surface = bestSurface;
+
+  const seat = () => {
+    bedPoseSitVrm(vrm, root, cal, 0);
+    const samples = navSampleBody(vrm, root);
+    let required = -Infinity;
+    for (const s of samples) {
+      if (!/^(hips|leftUpperLeg|rightUpperLeg)$/.test(s.name)) continue;
+      // Canonical: character faces outward (+side along u), so local +Z maps to side*u, local +X maps along forward.
+      const u = cal.u + side * s.p.z;
+      const fwd = sf + s.p.x * (side < 0 ? -1 : 1) * -1;
+      const surface = navSurface(f, u, fwd);
+      if (surface === null || surface < f.mattress - 0.08) continue;
+      required = Math.max(required, surface - s.p.y);
+    }
+    cal.y = (Number.isFinite(required) ? required : bestSurface + 0.1) + 0.004;
+    return samples;
+  };
+
+  // Bend the knees so both soles rest on the floor.
+  const fitFeet = () => {
+    seat();
+    let samples = navSampleBody(vrm, root);
+    for (const s of ["left", "right"]) {
+      const knee = navBonePos(vrm, s + "LowerLeg");
+      const ankle = navBonePos(vrm, s + "Foot");
+      const shin = Math.max(0.2, knee.distanceTo(ankle));
+      const drop = cal.y + knee.y - (floor + 0.075);
+      cal.lower[s] = drop < shin ? Math.acos(THREE.MathUtils.clamp(drop / shin, -0.2, 1)) : 0.02;
+      cal.foot[s] = 0;
+    }
+    seat();
+    samples = navSampleBody(vrm, root);
+    for (const s of ["left", "right"]) {
+      const feet = samples.filter((q) => q.name === s + "Foot" || q.name === s + "Toes");
+      if (!feet.length) continue;
+      const low = Math.min(...feet.map((q) => q.p.y)) + cal.y;
+      const error = low - (floor + 0.002);
+      if (error < -0.001) {
+        const knee = navBonePos(vrm, s + "LowerLeg");
+        const ankle = navBonePos(vrm, s + "Foot");
+        const shin = Math.max(0.2, knee.distanceTo(ankle));
+        const drop = shin * Math.cos(cal.lower[s]) + error;
+        cal.lower[s] = Math.acos(THREE.MathUtils.clamp(drop / shin, -0.2, 1));
+      } else if (error > 0.003) {
+        cal.foot[s] = THREE.MathUtils.clamp(error * 4.0, 0, 0.45);
+      }
+    }
+    seat();
+    return navSampleBody(vrm, root);
+  };
+  let samples = fitFeet();
+  // A high mattress can leave the soles above the floor with level thighs; slope
+  // the thighs down over the edge (knees lower) until both feet rest on the floor.
+  for (let i = 0; i < 14; i++) {
+    const feetNow = samples.filter((q) => /(Foot|Toes)$/.test(q.name));
+    if (!feetNow.length) break;
+    const low = Math.min(...feetNow.map((q) => q.p.y)) + cal.y;
+    if (low <= floor + 0.012) break;
+    cal.thigh -= 0.05;
+    cal.foot = { left: 0, right: 0 };
+    samples = fitFeet();
+    if (globalThis.__bedLog) { const ff = samples.filter((q) => /(Foot|Toes)$/.test(q.name)); console.log("bedfit", cal.thigh.toFixed(2), JSON.stringify(cal.lower), JSON.stringify(cal.foot), (Math.min(...ff.map((q) => q.p.y)) + cal.y).toFixed(3), cal.y.toFixed(3)); }
+    if (cal.thigh < -0.85) break;
+  }
+  const feet = samples.filter((q) => /(Foot|Toes)$/.test(q.name));
+  cal.footForward = feet.length ? feet.reduce((a, q) => a + q.p.z, 0) / feet.length : 0.25;
+  cal.soleLocal = feet.length ? Math.min(...feet.map((q) => q.p.y)) : -cal.y;
+  const pelvis = samples.filter((q) => q.name === "hips");
+  cal.pelvisLocal = pelvis.length ? Math.min(...pelvis.map((q) => q.p.y)) : -0.1;
+
+  novaRoot.position.copy(savedPos);
+  novaRoot.quaternion.copy(savedQ);
+  navRestore(vrm, saved);
+  vrm.humanoid.update();
+  novaRoot.updateMatrixWorld(true);
+  return cal;
+}
+
+function bedEnsureCalibrations(f) {
+  const vrm = navActiveVrm();
+  const avatar = vrm || b1Root;
+  if (bedSeq.sit && bedSeq.avatarCal === avatar && bedSeq.sideCal === bedSeq.side) return;
+  // Lying calibration is the existing measured mattress pose.
+  const lie = vrm ? navCalibrateVrm(vrm, vrm.scene, f) : navCalibrateMeshy(f);
+  bedSeq.lie = lie;
+  bedSeq.sf = lie.z;
+  if (vrm) {
+    bedSeq.sit = bedCalibrateSitVrm(vrm, vrm.scene, f, bedSeq.side, bedSeq.sf);
+  } else {
+    const scale = lie.scale || 1;
+    const edge = bedEdge(f, bedSeq.side);
+    const surface = navSurface(f, edge - bedSeq.side * 0.17, bedSeq.sf) ?? f.mattress;
+    bedSeq.sit = { sit: true, meshy: true, side: bedSeq.side, sf: bedSeq.sf, scale,
+      u: edge - bedSeq.side * 0.17, y: surface + 0.105 * scale, z: bedSeq.sf, surface, footForward: 0.30 * scale };
+  }
+  bedSeq.avatarCal = avatar;
+  bedSeq.sideCal = bedSeq.side;
+  nav.calibration = lie;
+  nav.calibration.avatar = avatar;
+}
+
+// Standing spot beside the edge, placed so the feet stay put while sitting down.
+function bedStandLocal(f) {
+  const sit = bedSeq.sit;
+  const dist = Math.max(0.30, (sit?.footForward ?? 0.28) + 0.10);
+  const u = sit.u + bedSeq.side * dist;
+  return navLocal(f, u, bedSeq.sf, 0);
+}
+
+function bedChooseSide(f, approachLocal) {
+  const c = navCanonical(f, approachLocal);
+  if (Math.abs(c.x) > 0.2) return c.x < 0 ? -1 : 1;
+  // Foot-end approach: use the side facing the middle of the room.
+  const a = navToRoom(f.node, navLocal(f, f.uMin - 0.4, 0));
+  const b = navToRoom(f.node, navLocal(f, f.uMax + 0.4, 0));
+  return Math.hypot(a.x, a.z) <= Math.hypot(b.x, b.z) ? -1 : 1;
+}
+
+function bedBegin(f) {
+  const req = nav.request;
+  bedSeq.active = true;
+  bedSeq.want = req?.type === "bedSit" ? "sit" : "lie";
+  bedSeq.side = bedChooseSide(f, nav.approach || navFromRoom(f.node, novaRoot.position));
+  bedSeq.avatarCal = null;
+  bedEnsureCalibrations(f);
+  bedCaptureStand();
+  bedSeq.standLocal = bedStandLocal(f);
+  bedSeq.standYawLocal = bedOutwardLocalYaw(f, bedSeq.side);
+  nav.approach = bedSeq.standLocal.clone();
+  bedSeq.stage = "sitDown";
+  bedSeq.t = 0;
+  bedSeq.after = null;
+  bedSeq.exitStand = false;
+  nav.weight = 0;
+  nav.phase = "enter";
+}
+
+function bedRequest(req) {
+  // Called when a new move request arrives while Nova is on the bed.
+  const want = req.type === "bedSit" ? "sit" : req.type === "bed" ? "lie" : null;
+  bedSeq.after = null;
+  if (want) {
+    bedSeq.want = want;
+    bedSeq.exitStand = false;
+    nav.action = req.type;
+    if (bedSeq.stage === "standUp") {
+      // Reverse the stand-up back into the edge sit.
+      bedSeq.stage = "sitDown";
+      bedSeq.t = 1 - bedSeq.t;
+    }
+    nav.request = null;
+    navSyncUI();
+    return;
+  }
+  bedSeq.exitStand = true;
+  bedSeq.after = req;
+  nav.request = req;
+  nav.phase = "exit";
+  if (bedSeq.stage === "lie" || bedSeq.stage === "recline") {
+    if (bedSeq.stage === "lie") { bedSeq.stage = "sitUp"; bedSeq.t = 0; }
+  } else if (bedSeq.stage === "sitUp") {
+    // continue
+  } else if (bedSeq.stage === "sit") {
+    bedSeq.stage = "standUp"; bedSeq.t = 0;
+  } else if (bedSeq.stage === "sitDown") {
+    bedSeq.stage = "standUp"; bedSeq.t = 1 - bedSeq.t;
+  }
+  navSyncUI();
+}
+
+function bedAdvance(dt) {
+  const st = bedSeq.stage;
+  const dur = st === "sitDown" ? 1.5 : st === "standUp" ? 1.4 : st === "recline" ? 2.4 : st === "sitUp" ? 2.2 : 1;
+  if (st === "sitDown" || st === "standUp" || st === "recline" || st === "sitUp") {
+    bedSeq.t = Math.min(1, bedSeq.t + dt / dur);
+  }
+  const transitioning = st === "sitDown" || st === "standUp" || st === "recline" || st === "sitUp";
+  if (transitioning && bedSeq.t < 1) return;
+  if (st === "sitDown") {
+    bedSeq.stage = "sit"; bedSeq.t = 0;
+  } else if (st === "recline") {
+    bedSeq.stage = "lie"; bedSeq.t = 0;
+  } else if (st === "sitUp") {
+    bedSeq.stage = "sit"; bedSeq.t = 0;
+  } else if (st === "standUp") {
+    bedFinishStandUp();
+    return;
+  }
+  // Resting decisions.
+  if (bedSeq.stage === "sit") {
+    if (bedSeq.exitStand) { bedSeq.stage = "standUp"; bedSeq.t = 0; }
+    else if (bedSeq.want === "lie") { bedSeq.stage = "recline"; bedSeq.t = 0; }
+    nav.phase = bedSeq.exitStand ? "exit" : "rest";
+  } else if (bedSeq.stage === "lie") {
+    if (bedSeq.exitStand) { bedSeq.stage = "sitUp"; bedSeq.t = 0; nav.phase = "exit"; }
+    else if (bedSeq.want === "sit") { bedSeq.stage = "sitUp"; bedSeq.t = 0; }
+    else nav.phase = "rest";
+  }
+}
+
+function bedFinishStandUp() {
+  const f = navFurniture("bed");
+  const p = navToRoom(f.node, bedSeq.standLocal || nav.approach);
+  p.y = navGroundHeight(p);
+  novaRoot.position.copy(p);
+  novaRoot.quaternion.copy(navQ(navNodeYaw(f.node, bedSeq.standYawLocal)));
+  const after = bedSeq.after;
+  bedSeq.active = false;
+  bedSeq.stage = null;
+  bedSeq.after = null;
+  navFinishStanding();
+  nav.phase = "free";
+  nav.request = null;
+  if (after) navStartRequest(after);
+  else navSetAnim("Idle");
+}
+
+// Progress values: sitAmount 0=stand .. 1=edge sit; lieAmount 0=edge sit .. 1=lying.
+function bedLiftAmount(r) {
+  if (r <= 0) return 0;
+  if (r < 0.24) return navSmooth(r / 0.24);
+  if (r < 0.62) return 1;
+  return 1 - navSmooth((r - 0.62) / 0.38);
+}
+
+function bedProgress() {
+  const st = bedSeq.stage, t = navSmooth(bedSeq.t);
+  if (st === "sitDown") return { sit: t, lie: 0 };
+  if (st === "standUp") return { sit: 1 - t, lie: 0 };
+  if (st === "recline") return { sit: 1, lie: t };
+  if (st === "sitUp") return { sit: 1, lie: 1 - t };
+  if (st === "lie") return { sit: 1, lie: 1 };
+  return { sit: 1, lie: 0 };
+}
+
+function bedBlendSnapshots(vrm, from, to, w) {
+  const h = vrm.humanoid;
+  for (const [name, q] of to.bones) {
+    const b = h.getNormalizedBoneNode(name);
+    if (!b) continue;
+    const a = from.bones.get(name);
+    b.quaternion.copy(a ? a.clone().slerp(q, w) : q);
+  }
+  const hips = h.getNormalizedBoneNode("hips");
+  hips.position.lerpVectors(from.hips, to.hips, w);
+  h.update();
+}
+
+function bedSnapshotCurrent(vrm) { return navSnapshot(vrm); }
+
+function bedApplyVrm(vrm, root, elapsed) {
+  const f = navFurniture("bed");
+  if (!f || !bedSeq.active) return;
+  bedEnsureCalibrations(f);
+  const { sit, lie } = bedProgress();
+  const base = navSnapshot(vrm); // current animated standing pose
+  // Pose A: standing (captured) blended? Use live base when standing so idle motion stays.
+  const stand = sit < 1 && bedSeq.standSnap ? bedSeq.standSnap : base;
+  bedPoseSitVrm(vrm, root, bedSeq.sit, elapsed);
+  const sitSnap = navSnapshot(vrm);
+  navPoseVrm(vrm, root, f, bedSeq.lie, elapsed);
+  const lieSnap = navSnapshot(vrm);
+  if (lie > 0) {
+    // Grounded recline: hips stay seated on the mattress edge while the lower
+    // legs swing up and forward and the body turns toward the pillow; then the
+    // torso lays back and the legs straighten onto the mattress.
+    const swing = navSmooth(lie / 0.45);
+    const settle = navSmooth((lie - 0.42) / 0.58);
+    const torso = navSmooth(settle / 0.8);
+    const legs = navSmooth((settle - 0.15) / 0.85);
+    const c = { ...bedSeq.sit,
+      thigh: THREE.MathUtils.lerp(bedSeq.sit.thigh ?? -0.3, 0.12, swing),
+      lower: { left: THREE.MathUtils.lerp(bedSeq.sit.lower.left, 0.55, swing), right: THREE.MathUtils.lerp(bedSeq.sit.lower.right, 0.55, swing) },
+      foot: { left: 0.3, right: 0.3 } };
+    bedPoseSitVrm(vrm, root, c, elapsed);
+    const swungSnap = navSnapshot(vrm);
+    bedBlendSnapshots(vrm, sitSnap, swungSnap, swing);
+    if (settle > 0) {
+      const mid = navSnapshot(vrm);
+      const h = vrm.humanoid;
+      for (const [name, q] of lieSnap.bones) {
+        const b = h.getNormalizedBoneNode(name);
+        if (!b || !mid.bones.has(name)) continue;
+        const w = /(UpperLeg|LowerLeg|Foot|Toes)$/.test(name) ? legs : torso;
+        b.quaternion.copy(mid.bones.get(name).clone().slerp(q, w));
+      }
+      h.update();
+    }
+  } else if (sit < 1) {
+    bedBlendSnapshots(vrm, stand, sitSnap, sit);
+  } else {
+    navRestore(vrm, sitSnap);
+  }
+  vrm.humanoid.update();
+  root.updateMatrixWorld(true);
+}
+
+function bedPlaceRoot() {
+  const f = navFurniture("bed");
+  if (!f || !bedSeq.active) return;
+  bedEnsureCalibrations(f);
+  const { sit, lie } = bedProgress();
+  const side = bedSeq.side;
+  const outYaw = navNodeYaw(f.node, bedOutwardLocalYaw(f, side));
+  const lieYaw = navNodeYaw(f.node, f.yaw);
+  const standP = navToRoom(f.node, bedSeq.standLocal);
+  standP.y = navGroundHeight(standP);
+  const sitCal = bedSeq.sit, lieCal = bedSeq.lie;
+  const sitP = bedRoomPoint(f, sitCal.u, bedSeq.sf, sitCal.y);
+  const lieP = bedRoomPoint(f, lieCal.u, lieCal.z, lieCal.y);
+
+  if (lie <= 0) {
+    // Stand <-> edge sit. Hips glide back and down; the feet stay planted.
+    const s = sit;
+    // Horizontal: hips move from above the feet to the seat.
+    const hipStand = bedRoomPoint(f, sitCal.u + side * (sitCal.footForward ?? 0.28), bedSeq.sf, 0);
+    const x = THREE.MathUtils.lerp(standP.x, sitP.x, s);
+    const z = THREE.MathUtils.lerp(standP.z, sitP.z, s);
+    novaRoot.position.set(x, 0, z);
+    novaRoot.quaternion.copy(navQ(outYaw));
+    const vrm = navActiveVrm();
+    if (vrm && s < 1) {
+      const samples = navSampleBody(vrm, vrm.scene);
+      const sole = bedLowest(samples, /(Foot|Toes)$/, 0);
+      const floor = standP.y;
+      // Keep the soles on the floor.
+      let y = sole === null ? standP.y : floor - sole + (bedSeq.standSoles || 0) * 0;
+      // Do not let the pelvis sink through the mattress while lowering.
+      const pelvis = bedLowest(samples, /^hips$/, y);
+      const seatY = sitP.y + (sitCal.pelvisLocal ?? -0.1);
+      if (pelvis !== null && pelvis < seatY - 0.002 && s > 0.5) y += (seatY - pelvis);
+      // Blend toward the exact seated root height at the end.
+      novaRoot.position.y = THREE.MathUtils.lerp(y, sitP.y, navSmooth((s - 0.82) / 0.18));
+    } else if (s >= 1) {
+      novaRoot.position.y = sitP.y;
+    } else {
+      // Meshy: lower the root smoothly while feet remain at the floor.
+      novaRoot.position.y = THREE.MathUtils.lerp(standP.y, sitP.y, s * s);
+    }
+    void hipStand;
+  } else {
+    // Edge sit <-> lying: hips slide onto the mattress and stay on it.
+    const r = lie;
+    const p = sitP.clone().lerp(lieP, r);
+    novaRoot.position.copy(p);
+    const yaw = bedLerpAngle(outYaw, lieYaw, navSmooth((r - 0.22) / 0.40));
+    novaRoot.quaternion.copy(navQ(yaw));
+    const vrm = navActiveVrm();
+    if (vrm) {
+      // Keep the pelvis skin resting on the mattress surface beneath it.
+      const samples = navSampleBody(vrm, vrm.scene);
+      const local = navFromRoom(f.node, novaRoot.position);
+      const c = navCanonical(f, local);
+      const surface = navSurface(f, c.x, c.z);
+      const pelvisLocal = bedLowest(samples, /^hips$/, 0);
+      if (surface !== null && pelvisLocal !== null) {
+        const targetRootY = navToRoom(f.node, new THREE.Vector3(local.x, surface - pelvisLocal + 0.003, local.z)).y;
+        novaRoot.position.y = THREE.MathUtils.lerp(p.y, targetRootY, 0.85);
+      }
+    }
+  }
+  nav.weight = Math.max(sit, 0.0001);
+  bedSeq.samples.push(0);
+  if (bedSeq.samples.length > 4) bedSeq.samples.shift();
+}
+
+function bedApplyMeshyPose() {
+  if (!b1Root || !bedSeq.active) return;
+  const f = navFurniture("bed");
+  bedEnsureCalibrations(f);
+  const { sit, lie } = bedProgress();
+  const hips = navMeshyBone("Hips");
+  if (!hips) return;
+  navRestoreMeshy();
+  navMeshySaved = BED_MESHY_BONES.map(navMeshyBone).filter(Boolean).map((node) => ({
+    node, position: node.position.clone(), quaternion: node.quaternion.clone(),
+  }));
+  novaRoot.updateMatrixWorld(true);
+  const scale = bedSeq.sit.scale || 1;
+  // Torso: upright while seated, reclined while lying.
+  const recline = lie * (Math.PI / 2 - 0.22);
+  const upDir = new THREE.Vector3(0, Math.cos(recline), -Math.sin(recline));
+  const w = Math.max(sit, 0.0001);
+  navMeshyOrient("Hips", "neck", "LeftUpLeg", "RightUpLeg", upDir, new THREE.Vector3(1, 0, 0), w);
+  navMeshyOrient("Spine02", "neck", "LeftArm", "RightArm", upDir, new THREE.Vector3(1, 0, 0), w * 0.8);
+  navMeshyOrient("Spine", "neck", "LeftArm", "RightArm", upDir, new THREE.Vector3(1, 0, 0), w * 0.8);
+  for (const side of ["Left", "Right"]) {
+    const s = side === "Left" ? 1 : -1;
+    // Sit: thigh forward, shin down. Lie: legs extended along the body.
+    const thigh = new THREE.Vector3(s * 0.07, THREE.MathUtils.lerp(-0.02, 0, lie), 1).normalize();
+    const shinSit = new THREE.Vector3(0, -1, 0.12);
+    const shinLie = new THREE.Vector3(s * 0.025, -0.02, 1);
+    const shin = shinSit.lerp(shinLie, lie).normalize();
+    navMeshyAim(side + "UpLeg", side + "Leg", thigh, w);
+    navMeshyAim(side + "Leg", side + "Foot", shin, w);
+    navMeshyAim(side + "Arm", side + "ForeArm", new THREE.Vector3(s * 0.16, THREE.MathUtils.lerp(-0.85, -0.05, lie), THREE.MathUtils.lerp(0.35, 1, lie)).normalize(), w);
+    navMeshyAim(side + "ForeArm", side + "Hand", new THREE.Vector3(-s * 0.12, THREE.MathUtils.lerp(-0.25, 0.02, lie), 1).normalize(), w);
+  }
+  // Bring the hips to the root origin as the pose takes over.
+  const current = navMeshyPos(hips);
+  const desired = current.clone().lerp(new THREE.Vector3(0, 0, 0), w);
+  const world = novaRoot.localToWorld(desired);
+  hips.position.copy(hips.parent.worldToLocal(world));
+  novaRoot.updateMatrixWorld(true);
+  void scale;
+}
+
+function bedDebug() {
+  const f = propNodes.bed ? navFurniture("bed") : null;
+  const vrm = navActiveVrm();
+  const out = {
+    active: bedSeq.active, stage: bedSeq.stage, t: +bedSeq.t.toFixed(3), want: bedSeq.want,
+    phase: nav.phase, action: nav.action, side: bedSeq.side,
+    root: novaRoot ? novaRoot.position.toArray().map((v) => +v.toFixed(4)) : null,
+    yaw: novaRoot ? +navYaw(novaRoot.quaternion).toFixed(3) : null,
+  };
+  if (f) {
+    out.mattress = +f.mattress.toFixed(4);
+    out.sit = bedSeq.sit ? { u: +bedSeq.sit.u.toFixed(3), y: +bedSeq.sit.y.toFixed(3), surface: +(bedSeq.sit.surface ?? 0).toFixed(3) } : null;
+    out.lie = bedSeq.lie ? { u: +bedSeq.lie.u.toFixed(3), y: +bedSeq.lie.y.toFixed(3), z: +bedSeq.lie.z.toFixed(3) } : null;
+    if (novaRoot) {
+      const c = navCanonical(f, navFromRoom(f.node, novaRoot.position));
+      out.local = { u: +c.x.toFixed(3), f: +c.z.toFixed(3) };
+      const s = navSurface(f, c.x, c.z);
+      out.surfaceUnderRoot = s === null ? null : +s.toFixed(3);
+    }
+  }
+  if (vrm && novaRoot) {
+    const h = vrm.humanoid;
+    const wp = (n) => { const b = h.getNormalizedBoneNode(n); return b ? b.getWorldPosition(new THREE.Vector3()) : null; };
+    const hips = wp("hips");
+    out.hipY = hips ? +hips.y.toFixed(4) : null;
+    const lf = wp("leftFoot"), rf = wp("rightFoot");
+    out.footBoneY = lf && rf ? +Math.min(lf.y, rf.y).toFixed(4) : null;
+    const samples = navSampleBody(vrm, vrm.scene);
+    const ry = novaRoot.position.y;
+    const sole = bedLowest(samples, /(Foot|Toes)$/, ry);
+    const pelvis = bedLowest(samples, /^hips$/, ry);
+    out.soleY = sole === null ? null : +sole.toFixed(4);
+    out.pelvisY = pelvis === null ? null : +pelvis.toFixed(4);
+    // Lowest skin of the whole body.
+    let low = Infinity;
+    for (const s of samples) low = Math.min(low, s.p.y);
+    out.bodyLowY = +(low + ry).toFixed(4);
+  } else if (b1Root && novaRoot) {
+    const hips = navMeshyBone("Hips");
+    out.hipY = hips ? +hips.getWorldPosition(new THREE.Vector3()).y.toFixed(4) : null;
+    const lf = navMeshyBone("LeftFoot"), rf = navMeshyBone("RightFoot");
+    out.footBoneY = lf && rf ? +Math.min(lf.getWorldPosition(new THREE.Vector3()).y, rf.getWorldPosition(new THREE.Vector3()).y).toFixed(4) : null;
+  }
+  return out;
 }
 
 // ---------- Holographic Presentation Monitor ----------
@@ -8219,6 +8844,15 @@ function handleVoiceCommand(raw) {
     scheduleIdleReturn();
     return;
   }
+  if (hasWord(t, ["bed", "bistar", "bistarpe"])) {
+    const sit = hasWord(t, ["sit", "baith", "baitho", "baithna", "baithiye", "betho"]);
+    const lie = hasWord(t, ["lie", "lay", "let", "leto", "sleep", "so", "sona", "letna"]);
+    if (sit && !lie) { novaMoveTo("bedSit"); novaReply("Sitting on the bed.", raw, false); return; }
+    if (lie) { novaMoveTo("bed"); novaReply("Lying down on the bed.", raw, false); return; }
+  }
+  if (hasWord(t, ["sofa", "couch"])) { novaMoveTo("sofa"); novaReply("Sitting on the sofa.", raw, false); return; }
+  if (hasWord(t, ["chair", "kursi"])) { novaMoveTo("chair"); novaReply("Sitting on the chair.", raw, false); return; }
+  if (hasWord(t, ["center", "stand", "khadi", "khade"]) && hasWord(t, ["go", "jao", "stand", "center", "up", "utho"])) { novaMoveTo("center"); novaReply("Going to the center.", raw, false); return; }
   if (hasWord(t, ["hip", "hop", "hiphop"])) { playAnimation("HipHopDance"); novaReply("Hip hop dance, coming up!", raw, false); return; }
   if (hasWord(t, ["boom"])) { playAnimation("BoomDance"); novaReply("Boom dance!", raw, false); return; }
   if (hasWord(t, ["dance", "nach", "nacho", "naacho"])) { cycleDance(); novaReply("Let us dance!", raw, false); return; }
@@ -9011,6 +9645,7 @@ window.__NOVA_MR__ = {
   },
   playAnimation,
   novaMoveTo,
+  bedDebug,
   navSetTap,
   setHologramMode,
   setSceneMode,
