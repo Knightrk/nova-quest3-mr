@@ -2013,6 +2013,25 @@ function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt, direct = false) {
       wristSide = Math.cos(elapsed * bpm * 0.5 + phase) * 0.045;
     }
 
+    if (typeof monitor !== "undefined" && monitor.present.phase === "speaking" && anim.startsWith("Talk")) {
+      const toMonitor = holoMonitor.position.clone().sub(novaRoot.position);
+      const yaw = navYaw(novaRoot.quaternion);
+      const localX = Math.cos(yaw) * toMonitor.x - Math.sin(yaw) * toMonitor.z;
+      const pointingSide = localX >= 0 ? "left" : "right";
+      if (side === pointingSide) {
+        const cycle = (performance.now() / 1000) % 6.4;
+        const wave = 0.5 - 0.5 * Math.cos(cycle / 6.4 * Math.PI * 2);
+        const amount = 0.35 + 0.65 * wave;
+        const point = V(0.40 + 0.035 * Math.sin(elapsed * 2.2), -0.055 + 0.035 * Math.sin(elapsed * 2.8), 0.19);
+        target.lerp(point, amount);
+        pole.lerp(V(0.8, -0.8, -0.3), amount);
+        fingers = (fingers || V(0, 0, 1)).lerp(V(0.85, 0.18, 0.30), amount);
+        palm = V(-0.1, 0.85, 0.35);
+        curlScale = 0.22;
+        spread = 0.85;
+      }
+    }
+
     // Solve a two-bone arm chain in the character's torso space.
     target.applyQuaternion(torsoQ);
     pole.applyQuaternion(torsoQ);
@@ -2975,6 +2994,7 @@ function faceMix(a, b, w) {
 }
 
 function faceIsSpeaking() {
+  if (typeof monitor !== "undefined" && monitor.present.phase === "speaking") return true;
   const s = face.speech;
   if (!s) return false;
   const synth = window.speechSynthesis;
@@ -3068,11 +3088,13 @@ function updateFaceExpressions(vrmObj, anim, dt) {
   face.context = context;
 
   let target;
-  if (facePrefs.mode === "auto") {
+  const presenting = monitor.present.phase === "speaking";
+  if (facePrefs.mode === "auto" || presenting) {
     target = faceAutoMood(context, t);
     if (talking) {
       const cycle = face.talkTime % 9;
       let talkMood = { smile_soft: 0.58 + Math.sin(t * 1.3) * 0.04 };
+      if (presenting) talkMood = { happy: 0.48 + Math.sin(t * 1.3) * 0.06, smile_soft: 0.25 };
       talkMood = faceMix(talkMood, { happy: 0.65 }, facePulse(cycle, 2.0, 2.2));
       talkMood = faceMix(talkMood, { surprised: 0.48 }, facePulse(cycle, 5.5, 1.4));
       target = talkMood;
@@ -3835,6 +3857,11 @@ function adjustFloor(delta) {
 }
 
 function recenterRoom() {
+  monitor.cameraTween = null;
+  if (!state.inXR && monitor.baseFov) {
+    camera.fov = monitor.baseFov;
+    camera.updateProjectionMatrix();
+  }
   if (state.inXR) {
     const xrCam = renderer.xr.getCamera();
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCam.quaternion);
@@ -5256,6 +5283,9 @@ function navObstacles() {
     if (def.pos[1] > 0.2 && def.key !== "fireplace") continue;
     list.push({ key: def.key, box, inv: m.clone().invert(), scale: node.scale.x || 1 });
   }
+  if (holoMonitor.visible) {
+    list.push({ key: "holoMonitor", box: monitorObstacleBox, inv: navMatrix(holoMonitor).invert(), scale: 1 });
+  }
   return list;
 }
 
@@ -5302,11 +5332,11 @@ function navNearestFree(point, obstacles, radius = 0.20, maxDistance = 3) {
   return p;
 }
 
-function navFindPath(start, goal, obstacles = navObstacles()) {
+function navFindPath(start, goal, obstacles = navObstacles(), radius = 0.20) {
   const a = new THREE.Vector3(start.x, 0, start.z);
   const b = new THREE.Vector3(goal.x, 0, goal.z);
   if (a.distanceTo(b) < 0.025) return [b];
-  if (navSegmentClear(a, b, obstacles)) return [b];
+  if (navSegmentClear(a, b, obstacles, radius)) return [b];
 
   const step = 0.15;
   const minX = -ROOM.halfW + 0.30, minZ = ROOM.zBack + 0.30;
@@ -5314,7 +5344,7 @@ function navFindPath(start, goal, obstacles = navObstacles()) {
   const nz = Math.floor((ROOM.zFront - ROOM.zBack - 0.60) / step) + 1;
   const point = (k) => new THREE.Vector3(minX + (k % nx) * step, 0, minZ + Math.floor(k / nx) * step);
   const blocked = new Uint8Array(nx * nz);
-  for (let k = 0; k < blocked.length; k++) blocked[k] = navBlocked(point(k), obstacles) ? 1 : 0;
+  for (let k = 0; k < blocked.length; k++) blocked[k] = navBlocked(point(k), obstacles, radius) ? 1 : 0;
 
   const nearest = (p) => {
     let best = -1, bd = Infinity;
@@ -5394,12 +5424,21 @@ function navFindPath(start, goal, obstacles = navObstacles()) {
   let current = a, i = 0;
   while (i < raw.length) {
     let j = raw.length - 1;
-    while (j > i && !navSegmentClear(current, raw[j], obstacles)) j--;
+    while (j > i && !navSegmentClear(current, raw[j], obstacles, radius)) j--;
     result.push(raw[j].clone());
     current = raw[j];
     i = j + 1;
   }
   return result;
+}
+
+function monFindPath(start, goal) {
+  const obstacles = navObstacles();
+  for (const radius of [0.20, 0.15, 0.12, 0.08]) {
+    const path = navFindPath(start, goal, obstacles, radius);
+    if (path) return path;
+  }
+  return null;
 }
 
 function navGroundHeight(p) {
@@ -5498,7 +5537,7 @@ function navSyncUI() {
   const status = document.getElementById("nova-move-status");
   if (!status) return;
   let label = "Center";
-  if (nav.action === "floor") label = "Floor";
+  if (nav.action === "floor") label = nav.request?.presenter ? "Monitor" : "Floor";
   else if (NAV_TARGETS[nav.action]) label = NAV_TARGETS[nav.action].label;
   if (nav.phase === "walk") label = "Walking to " + label;
   else if (nav.phase === "turn") label = "Turning";
@@ -5596,7 +5635,7 @@ function navPlan() {
   if (req.type === "center" || req.type === "floor") {
     const dest = req.type === "center" ? navCenter().position : req.point.clone();
     nav.destination = dest.clone();
-    nav.path = navFindPath(novaRoot.position, dest) || [dest.clone()];
+    nav.path = (req.presenter ? monFindPath(novaRoot.position, dest) : navFindPath(novaRoot.position, dest)) || [dest.clone()];
   } else {
     const f = navFurniture(NAV_TARGETS[req.type].key);
     const choice = navChooseApproach(f);
@@ -5633,6 +5672,7 @@ function novaMoveTo(type, point = null) {
       return false;
     }
   }
+  monInterrupt();
   clearTimeout(talkReturnTimer);
   nav.used = true;
   if (type === "floor") navShowMarker(req.point);
@@ -5656,6 +5696,7 @@ function novaMoveTo(type, point = null) {
 // Called by every existing animation control, including voice and XR screens.
 function navInterceptAnimation(name) {
   if (navInternalAnim) return false;
+  monInterrupt();
   if (nav.furniture) {
     nav.request = { type: "stand", anim: name };
     if (nav.phase !== "exit") navBeginExit();
@@ -5674,6 +5715,7 @@ function navInterceptAnimation(name) {
 }
 
 function navReset() {
+  monInterrupt();
   const wasUsed = nav.used;
   nav.phase = "free";
   nav.request = null;
@@ -5760,7 +5802,7 @@ function navArrive() {
   nav.phase = "turn";
   navSetAnim("Idle");
   if (req.type === "center") nav.finalYaw = navCenter().yaw;
-  else if (req.type === "floor") nav.finalYaw = navYaw(novaRoot.quaternion);
+  else if (req.type === "floor") nav.finalYaw = req.presenter ? req.yaw : navYaw(novaRoot.quaternion);
   else {
     const f = navFurniture(NAV_TARGETS[req.type].key);
     nav.finalYaw = navNodeYaw(f.node, f.yaw);
@@ -6112,6 +6154,7 @@ function navTapRay(ray) {
   }
   if (novaRoot.visible) blockers.push(novaRoot);
   blockers.push(...interactiveScreens);
+  if (holoMonitor.visible) blockers.push(holoMonitor);
   const hits = navRay.intersectObjects(blockers, true).filter((h) => isChainVisible(h.object));
   if (hits.length && hits[0].distance < distance - 0.035) {
     navRay.far = Infinity;
@@ -6200,6 +6243,1516 @@ function navLightTarget() {
   return target;
 }
 
+// ---------- Holographic Presentation Monitor ----------
+const MONITOR_W = 1.75;
+const MONITOR_H = MONITOR_W * 9 / 16;
+const MONITOR_Y = 1.55;
+const MONITOR_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif';
+const holoMonitor = new THREE.Group();
+holoMonitor.name = "holoMonitor";
+holoMonitor.position.set(1.38, 0, -3.95);
+holoMonitor.rotation.y = -0.20;
+roomRoot.add(holoMonitor);
+
+const monitorCanvas = document.createElement("canvas");
+monitorCanvas.width = 1280;
+monitorCanvas.height = 720;
+const monitorCtx = monitorCanvas.getContext("2d");
+const monitorTexture = new THREE.CanvasTexture(monitorCanvas);
+monitorTexture.colorSpace = THREE.SRGBColorSpace;
+monitorTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+monitorTexture.minFilter = THREE.LinearMipmapLinearFilter;
+monitorTexture.magFilter = THREE.LinearFilter;
+monitorTexture.generateMipmaps = true;
+
+const monitorScreen = new THREE.Mesh(
+  new THREE.PlaneGeometry(MONITOR_W, MONITOR_H),
+  new THREE.MeshBasicMaterial({
+    map: monitorTexture, transparent: true, opacity: 0.98,
+    depthWrite: true, toneMapped: false, fog: false, side: THREE.FrontSide,
+  })
+);
+monitorScreen.name = "holoMonitorScreen";
+monitorScreen.position.y = MONITOR_Y;
+monitorScreen.renderOrder = 2;
+holoMonitor.add(monitorScreen);
+
+{
+  const cyan = new THREE.MeshBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.85, toneMapped: false });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x081526, metalness: 0.55, roughness: 0.32 });
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(MONITOR_W, MONITOR_H), dark);
+  back.position.set(0, MONITOR_Y, -0.012);
+  back.rotation.y = Math.PI;
+  holoMonitor.add(back);
+
+  const rim = (w, h, x, y) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.012), cyan);
+    m.position.set(x, MONITOR_Y + y, -0.004);
+    holoMonitor.add(m);
+  };
+  rim(MONITOR_W + 0.012, 0.008, 0, MONITOR_H / 2);
+  rim(MONITOR_W + 0.012, 0.008, 0, -MONITOR_H / 2);
+  rim(0.008, MONITOR_H, -MONITOR_W / 2, 0);
+  rim(0.008, MONITOR_H, MONITOR_W / 2, 0);
+
+  const glowCanvas = document.createElement("canvas");
+  glowCanvas.width = 256;
+  glowCanvas.height = 160;
+  const g = glowCanvas.getContext("2d");
+  g.shadowColor = "rgba(34,230,255,0.95)";
+  g.shadowBlur = 18;
+  g.strokeStyle = "rgba(34,230,255,0.8)";
+  g.lineWidth = 5;
+  g.strokeRect(24, 24, 208, 112);
+  const glowTex = new THREE.CanvasTexture(glowCanvas);
+  glowTex.colorSpace = THREE.SRGBColorSpace;
+  const glow = new THREE.Mesh(
+    new THREE.PlaneGeometry(MONITOR_W * 256 / 208, MONITOR_H * 160 / 112),
+    new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, opacity: 0.48, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, fog: false })
+  );
+  glow.position.set(0, MONITOR_Y, -0.025);
+  holoMonitor.add(glow);
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.36, 0.055, 48), dark);
+  base.position.y = 0.028;
+  base.castShadow = !isIOS;
+  holoMonitor.add(base);
+  const baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.009, 8, 64), cyan);
+  baseRing.rotation.x = Math.PI / 2;
+  baseRing.position.y = 0.06;
+  holoMonitor.add(baseRing);
+  const bottom = MONITOR_Y - MONITOR_H / 2;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.045, bottom, 20), dark);
+  pole.position.set(0, bottom / 2, -0.055);
+  holoMonitor.add(pole);
+  const emitter = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.035, 0.10), dark);
+  emitter.position.set(0, bottom - 0.025, -0.025);
+  holoMonitor.add(emitter);
+  const emitterLine = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.008, 0.012), cyan);
+  emitterLine.position.set(0, bottom - 0.006, 0.025);
+  holoMonitor.add(emitterLine);
+  const beamGeo = new THREE.BufferGeometry();
+  beamGeo.setAttribute("position", new THREE.Float32BufferAttribute([
+    -0.22, bottom, -0.02, 0.22, bottom, -0.02, MONITOR_W / 2, bottom + 0.16, -0.02,
+    -0.22, bottom, -0.02, MONITOR_W / 2, bottom + 0.16, -0.02, -MONITOR_W / 2, bottom + 0.16, -0.02,
+  ], 3));
+  const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({
+    color: 0x22e6ff, transparent: true, opacity: 0.08, depthWrite: false,
+    side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false,
+  }));
+  holoMonitor.add(beam);
+}
+
+const monitorObstacleBox = new THREE.Box3(
+  new THREE.Vector3(-MONITOR_W / 2, 0, -0.18),
+  new THREE.Vector3(MONITOR_W / 2, MONITOR_Y + MONITOR_H / 2, 0.18)
+);
+
+const monitor = {
+  data: null, image: null, imageStatus: "", imageToken: 0, previous: null,
+  draws: 0, lastSecond: -1, cameraTween: null,
+  present: { phase: "idle", token: 0, request: null, segments: [], index: 0, timer: null,
+    segmentStart: 0, duration: 0, tts: "none", utterance: null, gesture: 0, gestureTime: 0, caption: "" },
+};
+let monitorInternal = false;
+
+const monObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function monText(v, max = 160) {
+  if (typeof v !== "string") return "";
+  return v.slice(0, max * 2)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ").trim().slice(0, max);
+}
+function monNumber(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? Math.max(-1e12, Math.min(1e12, v)) : null;
+  if (typeof v === "string" && v.length <= 32) {
+    const s = v.trim().replace(/,/g, "");
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) {
+      const n = Number(s);
+      if (Number.isFinite(n)) return Math.max(-1e12, Math.min(1e12, n));
+    }
+  }
+  return null;
+}
+function monFormat(v) {
+  if (typeof v !== "number") return String(v ?? "");
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(v);
+}
+function monImageUrl(v) {
+  if (typeof v !== "string" || !v) return "";
+  if (/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(v.slice(0, 40))) {
+    const limit = isIOS ? 3 * 1024 * 1024 : 8 * 1024 * 1024;
+    if (v.length > limit) return "";
+    const comma = v.indexOf(",");
+    if (comma < 0 || !/^[a-z0-9+/=\r\n]+$/i.test(v.slice(comma + 1))) return "";
+    return v;
+  }
+  if (v.length > 2048) return "";
+  try {
+    const u = new URL(v, window.location.href);
+    if (u.username || u.password) return "";
+    if (u.protocol === "https:") return u.href;
+    if (u.protocol === "http:" && u.origin === window.location.origin) return u.href;
+  } catch { /* Invalid URL. */ }
+  return "";
+}
+
+function monNormalize(payload) {
+  if (!monObj(payload)) return null;
+  const d = {
+    preset: "custom",
+    title: monText(payload.title, 90) || "Custom Data",
+    subtitle: monText(payload.subtitle, 150),
+    bullets: [], metrics: [], chart: null, imageUrl: "", footer: "", progress: [],
+  };
+  if (Array.isArray(payload.bullets)) {
+    d.bullets = payload.bullets.slice(0, 12).map((b) => monText(b, 220)).filter(Boolean);
+  } else if (typeof payload.bullets === "string") {
+    d.bullets = payload.bullets.slice(0, 4000).split(/\r?\n/).slice(0, 12).map((b) => monText(b, 220)).filter(Boolean);
+  }
+  let metrics = [];
+  if (Array.isArray(payload.metrics)) metrics = payload.metrics.slice(0, 12);
+  else if (monObj(payload.metrics)) {
+    metrics = Object.keys(payload.metrics).slice(0, 12).map((label) => ({ label, value: payload.metrics[label] }));
+  }
+  for (const m of metrics) {
+    if (!monObj(m)) continue;
+    const label = monText(m.label, 40);
+    if (!label) continue;
+    const n = monNumber(m.value);
+    const value = n !== null ? n : monText(m.value, 32);
+    if (value === "") continue;
+    d.metrics.push({ label, value, unit: monText(m.unit, 10) });
+  }
+
+  const c = payload.chart;
+  let points = [];
+  let type = "bar";
+  let chartTitle = "";
+  let line = [];
+  if (Array.isArray(c)) points = c.slice(0, 12);
+  else if (monObj(c)) {
+    if (["bar", "line", "combo"].includes(c.type)) type = c.type;
+    chartTitle = monText(c.title, 70);
+    if (Array.isArray(c.data)) points = c.data.slice(0, 12);
+    else if (Array.isArray(c.labels)) {
+      let values = Array.isArray(c.values) ? c.values : null;
+      if (!values && Array.isArray(c.datasets) && monObj(c.datasets[0]) && Array.isArray(c.datasets[0].data)) values = c.datasets[0].data;
+      if (values) points = c.labels.slice(0, 12).map((label, i) => ({ label, value: values[i] }));
+    }
+    if (Array.isArray(c.line)) line = c.line.slice(0, 12).map(monNumber);
+  }
+  const clean = [];
+  for (const p of points) {
+    if (!monObj(p)) continue;
+    const label = monText(p.label, 30);
+    const value = monNumber(p.value);
+    if (label && value !== null) clean.push({ label, value });
+  }
+  if (clean.length) {
+    d.chart = { type, title: chartTitle, data: clean };
+    if (line.length === clean.length && line.every((v) => v !== null)) d.chart.line = line;
+  } else {
+    const numeric = d.metrics.filter((m) => typeof m.value === "number");
+    if (numeric.length >= 2) d.chart = { type: "bar", title: "", data: numeric.slice(0, 12).map((m) => ({ label: m.label, value: m.value })) };
+  }
+  d.imageUrl = monImageUrl(payload.imageUrl);
+  d.footer = monText(payload.footer, 120);
+  return d;
+}
+
+function monPresetData(id) {
+  const base = { preset: id, title: "", subtitle: "", bullets: [], metrics: [], chart: null, imageUrl: "", footer: "", progress: [] };
+  if (id === "briefing") return {
+    ...base, title: "ONYX & NOVA OS", subtitle: "Mission overview | One intelligent workspace across web, mixed reality, and virtual worlds",
+    metrics: [
+      { label: "Nova Avatars", value: 4, unit: "" },
+      { label: "Body Joints", value: 55, unit: "" },
+      { label: "Facial Expressions", value: 32, unit: "" },
+      { label: "Animations", value: 14, unit: "" },
+    ],
+    bullets: [
+      "ONYX coordinates projects, information, and daily workflows.",
+      "Nova is the interactive assistant for voice, movement, and presentations.",
+      "Quest 3 brings the personal command room into mixed reality.",
+      "The web portal bridge is ready to receive live project data.",
+    ],
+    footer: "SYSTEM ONLINE  |  NOVA READY  |  PORTAL BRIDGE STANDBY",
+  };
+  if (id === "kpi") return {
+    ...base, title: "KPI Analytics", subtitle: "Illustrative demo data | Quarterly activity and engagement",
+    metrics: [
+      { label: "Q4 Activity", value: 92, unit: "" },
+      { label: "Growth Q1 to Q4", value: "+130%", unit: "" },
+      { label: "Engagement", value: 88, unit: "%" },
+      { label: "Tasks Completed", value: 96, unit: "%" },
+    ],
+    chart: {
+      type: "combo", title: "Quarterly performance",
+      data: [
+        { label: "Q1", value: 40 }, { label: "Q2", value: 56 },
+        { label: "Q3", value: 73 }, { label: "Q4", value: 92 },
+      ],
+      line: [44, 60, 76, 95],
+    },
+    bullets: [
+      "Activity rose from 40 in Q1 to 92 in Q4.",
+      "Largest gain: Q3 to Q4.",
+      "Demo figures for presentation purposes.",
+    ],
+    footer: "DEMO ANALYTICS  |  BARS: ACTIVITY  |  LINE: ENGAGEMENT TREND",
+  };
+  if (id === "roadmap") return {
+    ...base, title: "Development Roadmap", subtitle: "Illustrative planning overview | Upcoming milestones",
+    progress: [
+      { label: "Quest 3 MR", value: 80, detail: "Mixed reality room, Nova interactions, and presentations" },
+      { label: "Web Portal Bridge", value: 35, detail: "Connect live data from the ONYX-NOVA web portal" },
+      { label: "Unreal 5.7", value: 20, detail: "Bring ONYX & NOVA environments into Unreal Engine" },
+    ],
+    bullets: [
+      "Next: refine the Quest 3 mixed reality experience.",
+      "Then: stream live portal dashboards to this monitor.",
+      "Later: expand the world in Unreal Engine 5.7.",
+    ],
+    footer: "ROADMAP  |  PLANNING VALUES  |  THREE ACTIVE WORKSTREAMS",
+  };
+  if (id === "live") return {
+    ...base, title: "Live Room Status", subtitle: "Real-time room telemetry | India Standard Time",
+    footer: "LIVE TELEMETRY  |  UPDATES EVERY SECOND",
+  };
+  return null;
+}
+
+const MONITOR_PRESET_NAMES = { briefing: "ONYX Briefing", kpi: "KPI Analytics", roadmap: "Roadmap", live: "Live Status" };
+function monResolvePreset(id) {
+  if (typeof id !== "string") return null;
+  const key = id.trim().toLowerCase();
+  const aliases = {
+    briefing: "briefing", onyx: "briefing", "onyx-briefing": "briefing", "onyx briefing": "briefing",
+    kpi: "kpi", "kpi-analytics": "kpi", "kpi analytics": "kpi", analytics: "kpi",
+    roadmap: "roadmap", live: "live", "live-status": "live", "live status": "live", status: "live",
+  };
+  return Object.prototype.hasOwnProperty.call(aliases, key) ? aliases[key] : null;
+}
+
+function monLive() {
+  const now = new Date();
+  let time = "", date = "";
+  try {
+    time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(now);
+    date = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(now);
+  } catch {
+    time = now.toISOString().slice(11, 19);
+    date = now.toDateString();
+  }
+  const sel = document.getElementById("nova-avatar-select");
+  const outfit = sel?.selectedOptions?.[0]?.textContent || state.avatarId;
+  const light = lightingPresets[lightingState.preset]?.label || "Studio";
+  const anim = navDisplayAnimation();
+  return {
+    time, date, outfit,
+    lighting: light + (lightingState.custom ? " (Custom)" : ""),
+    animation: NAV_POSE_LABELS[anim] || ANIM_LABELS[anim] || anim,
+    fps: String(state.fps || 0),
+    mode: state.inXR ? "Mixed Reality" : "Desktop / Mobile Preview",
+    music: music.playing ? "Playing" : "Off",
+    location: document.getElementById("nova-move-status")?.textContent || "Center",
+  };
+}
+
+function monRound(x, y, w, h, r = 14) {
+  const c = monitorCtx;
+  r = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+function monPanel(x, y, w, h, accent = false) {
+  const c = monitorCtx;
+  monRound(x, y, w, h, 14);
+  c.fillStyle = accent ? "rgba(14, 74, 105, 0.72)" : "rgba(12, 39, 66, 0.78)";
+  c.fill();
+  c.strokeStyle = accent ? "rgba(65, 232, 255, 0.55)" : "rgba(65, 170, 220, 0.30)";
+  c.lineWidth = 1.5;
+  c.stroke();
+}
+function monFont(size, weight = 500) {
+  monitorCtx.font = weight + " " + size + "px " + MONITOR_FONT;
+}
+function monFit(text, maxWidth) {
+  const c = monitorCtx;
+  let s = String(text ?? "");
+  if (c.measureText(s).width <= maxWidth) return s;
+  while (s.length && c.measureText(s + "…").width > maxWidth) s = s.slice(0, -1);
+  return s + "…";
+}
+function monDrawText(text, x, y, size = 24, color = "#eaf8ff", weight = 500, maxWidth = 1180, align = "left") {
+  const c = monitorCtx;
+  monFont(size, weight);
+  c.fillStyle = color;
+  c.textAlign = align;
+  c.textBaseline = "alphabetic";
+  c.fillText(monFit(text, maxWidth), x, y);
+  c.textAlign = "left";
+}
+function monWrap(text, width, size, weight = 500, maxLines = 3) {
+  monFont(size, weight);
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (let word of words) {
+    while (monitorCtx.measureText(word).width > width && word.length > 1) {
+      let n = word.length - 1;
+      while (n > 1 && monitorCtx.measureText(word.slice(0, n)).width > width) n--;
+      if (line) { lines.push(line); line = ""; }
+      lines.push(word.slice(0, n));
+      word = word.slice(n);
+    }
+    const next = line ? line + " " + word : word;
+    if (monitorCtx.measureText(next).width > width && line) {
+      lines.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  if (lines.length > maxLines) {
+    const kept = lines.slice(0, maxLines);
+    kept[maxLines - 1] = monFit(kept[maxLines - 1] + "…", width);
+    return kept;
+  }
+  return lines;
+}
+function monValue(m) {
+  return monFormat(m.value) + (m.unit ? (m.unit === "%" ? "%" : " " + m.unit) : "");
+}
+function monCards(metrics, x, y, w, h = 112) {
+  if (!metrics.length) return;
+  const items = metrics.slice(0, 4);
+  const gap = 16;
+  const cw = (w - gap * (items.length - 1)) / items.length;
+  items.forEach((m, i) => {
+    const cx = x + i * (cw + gap);
+    monPanel(cx, y, cw, h, i === 0);
+    monDrawText(m.label.toUpperCase(), cx + 20, y + 32, 17, "#9ccde2", 700, cw - 40);
+    monDrawText(monValue(m), cx + 20, y + h - 23, h > 100 ? 43 : 34, i % 2 ? "#ffffff" : "#55edff", 750, cw - 40);
+  });
+}
+function monBullets(bullets, x, y, w, h, cards = false) {
+  const c = monitorCtx;
+  if (!bullets.length) return;
+  const count = Math.min(bullets.length, cards ? 6 : 5);
+  const gap = cards ? 12 : 10;
+  const rowH = Math.min(cards ? 100 : 105, (h - gap * (count - 1)) / count);
+  for (let i = 0; i < count; i++) {
+    const by = y + i * (rowH + gap);
+    if (cards) monPanel(x, by, w, rowH);
+    const size = rowH < 55 ? 19 : cards ? 25 : 22;
+    const lineH = size + 7;
+    const maxLines = Math.max(1, Math.min(3, Math.floor((rowH - 8) / lineH)));
+    const lines = monWrap(bullets[i], w - 58, size, 500, maxLines);
+    const total = lines.length * lineH;
+    const start = by + (rowH - total) / 2 + size * 0.82;
+    c.beginPath();
+    c.arc(x + 23, by + rowH / 2, 5.5, 0, Math.PI * 2);
+    c.fillStyle = i % 2 ? "#6c9cff" : "#35e8ff";
+    c.fill();
+    lines.forEach((line, j) => monDrawText(line, x + 43, start + j * lineH, size, "#edf7ff", 500, w - 58));
+  }
+}
+
+function monChart(chart, x, y, w, h) {
+  const c = monitorCtx;
+  monPanel(x, y, w, h);
+  const data = chart.data;
+  monDrawText(chart.title || (chart.type === "line" ? "Trend" : "Data overview"), x + 22, y + 34, 21, "#eaf8ff", 700, w - 250);
+  if (chart.type === "combo") {
+    c.fillStyle = "#22cce8"; c.fillRect(x + w - 220, y + 21, 13, 13);
+    monDrawText("Value", x + w - 200, y + 33, 15, "#b8d9e9", 500, 65);
+    c.fillStyle = "#ffc86b"; c.fillRect(x + w - 125, y + 26, 20, 3);
+    monDrawText("Trend", x + w - 98, y + 33, 15, "#b8d9e9", 500, 75);
+  }
+  const left = x + 76, right = x + w - 26, top = y + 70, bottom = y + h - 52;
+  const values = data.map((p) => p.value).concat(chart.line || []);
+  let min = Math.min(0, ...values), max = Math.max(0, ...values);
+  if (max === min) max = min + 1;
+  const raw = (max - min) / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+  min = Math.floor(min / step) * step;
+  max = Math.ceil(max / step) * step;
+  const py = (v) => bottom - (v - min) / (max - min) * (bottom - top);
+  const compact = (v) => Math.abs(v) >= 10000 ? new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(v) : monFormat(v);
+  const ticks = Math.round((max - min) / step);
+  for (let i = 0; i <= ticks; i++) {
+    const v = min + i * step, yy = py(v);
+    c.strokeStyle = v === 0 ? "rgba(160,220,240,0.55)" : "rgba(120,180,215,0.16)";
+    c.lineWidth = 1;
+    c.beginPath(); c.moveTo(left, yy); c.lineTo(right, yy); c.stroke();
+    monDrawText(compact(v), left - 12, yy + 5, 15, "#a8c9dc", 500, 62, "right");
+  }
+  const slot = (right - left) / data.length;
+  const bw = Math.min(88, slot * 0.52);
+  const zero = py(0);
+  data.forEach((p, i) => {
+    const cx = left + slot * (i + 0.5);
+    const yy = py(p.value);
+    if (chart.type !== "line") {
+      const grad = c.createLinearGradient(0, Math.min(yy, zero), 0, Math.max(yy, zero) + 1);
+      grad.addColorStop(0, p.value < 0 ? "#ff7d9c" : "#42eaff");
+      grad.addColorStop(1, p.value < 0 ? "#a83d70" : "#2875e8");
+      c.fillStyle = grad;
+      const bh = Math.max(1, Math.abs(zero - yy));
+      monRound(cx - bw / 2, Math.min(yy, zero), bw, bh, Math.min(6, bh / 2));
+      c.fill();
+    }
+    monDrawText(p.label, cx, bottom + 31, data.length > 8 ? 14 : 18, "#d9edf8", 600, slot - 8, "center");
+  });
+  if (chart.type === "combo" || chart.type === "line") {
+    const line = chart.line || data.map((p) => p.value);
+    c.save();
+    c.strokeStyle = chart.type === "line" ? "#42eaff" : "#ffc86b";
+    c.lineWidth = 3.5;
+    c.shadowColor = c.strokeStyle;
+    c.shadowBlur = 8;
+    c.beginPath();
+    line.forEach((v, i) => {
+      const cx = left + slot * (i + 0.5), yy = py(v);
+      if (i === 0) c.moveTo(cx, yy); else c.lineTo(cx, yy);
+    });
+    c.stroke();
+    c.shadowBlur = 0;
+    line.forEach((v, i) => {
+      c.beginPath();
+      c.arc(left + slot * (i + 0.5), py(v), 5.5, 0, Math.PI * 2);
+      c.fillStyle = "#07192c"; c.fill(); c.stroke();
+    });
+    c.restore();
+  }
+  data.forEach((p, i) => {
+    const cx = left + slot * (i + 0.5);
+    let yy = py(p.value);
+    if (p.value >= 0) {
+      if (chart.line) yy = Math.min(yy, py(chart.line[i]));
+      yy -= 12;
+    } else yy += 23;
+    monDrawText(compact(p.value), cx, yy, data.length > 8 ? 15 : 19, "#ffffff", 700, slot - 4, "center");
+  });
+}
+
+function monDraw() {
+  const d = monitor.data;
+  if (!d) return;
+  const c = monitorCtx;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, 1280, 720);
+  const bg = c.createLinearGradient(0, 0, 1280, 720);
+  bg.addColorStop(0, "rgba(4, 17, 34, 0.97)");
+  bg.addColorStop(0.55, "rgba(5, 25, 48, 0.96)");
+  bg.addColorStop(1, "rgba(5, 15, 38, 0.97)");
+  c.fillStyle = bg;
+  c.fillRect(0, 0, 1280, 720);
+  c.strokeStyle = "rgba(70, 180, 230, 0.055)";
+  c.lineWidth = 1;
+  c.beginPath();
+  for (let x = 0; x <= 1280; x += 40) { c.moveTo(x, 0); c.lineTo(x, 720); }
+  for (let y = 0; y <= 720; y += 40) { c.moveTo(0, y); c.lineTo(1280, y); }
+  c.stroke();
+
+  const live = d.preset === "live" ? monLive() : null;
+  const source = MONITOR_PRESET_NAMES[d.preset] || (d.preset === "portal" ? "Portal Data" : d.preset === "image" ? "Uploaded Slide" : "Custom Data");
+  c.fillStyle = "#35e8ff";
+  c.fillRect(42, 29, 28, 4);
+  monDrawText("ONYX  /  NOVA", 82, 37, 16, "#55eaff", 700, 400);
+  monDrawText(source.toUpperCase(), 1238, 37, 16, "#9ccde2", 700, 450, "right");
+  let titleSize = 44;
+  monFont(titleSize, 750);
+  while (titleSize > 28 && c.measureText(d.title).width > 1196) { titleSize -= 2; monFont(titleSize, 750); }
+  monDrawText(d.title, 42, 91, titleSize, "#ffffff", 750, 1196);
+  monDrawText(d.subtitle, 42, 126, 21, "#a9cde0", 500, 1196);
+  c.fillStyle = "rgba(55, 220, 255, 0.35)";
+  c.fillRect(42, 145, 1196, 1);
+
+  if (d.imageUrl) {
+    monPanel(42, 164, 1196, 490);
+    if (monitor.image) {
+      const im = monitor.image;
+      const scale = Math.min(1172 / im.width, 466 / im.height);
+      const w = im.width * scale, h = im.height * scale;
+      c.imageSmoothingEnabled = true;
+      c.imageSmoothingQuality = "high";
+      c.drawImage(im, 42 + (1196 - w) / 2, 164 + (490 - h) / 2, w, h);
+    } else {
+      monDrawText(monitor.imageStatus || "Loading image…", 640, 415, 26, "#b8d9e9", 500, 1100, "center");
+    }
+  } else if (d.preset === "live" && live) {
+    monPanel(42, 166, 1196, 166, true);
+    monDrawText(live.time, 70, 270, 88, "#ffffff", 700, 650);
+    monDrawText("IST  |  UTC +05:30", 72, 307, 20, "#55eaff", 700, 500);
+    monDrawText(live.date, 1208, 237, 27, "#eaf8ff", 600, 500, "right");
+    monDrawText("●  LIVE", 1208, 282, 21, "#62f0b5", 700, 500, "right");
+    const items = [
+      ["Nova Outfit", live.outfit.replace(/^Nova\s*[—-]\s*/, "")],
+      ["Room Lighting", live.lighting],
+      ["Animation", live.animation],
+      ["Frame Rate", live.fps + " FPS"],
+      ["Location", live.location],
+      ["Room Music", live.music],
+    ];
+    items.forEach(([label, value], i) => {
+      const x = 42 + (i % 3) * 404, y = 350 + Math.floor(i / 3) * 154;
+      monPanel(x, y, 388, 138);
+      monDrawText(label.toUpperCase(), x + 22, y + 40, 17, "#9ccde2", 700, 344);
+      const lines = monWrap(value, 344, 29, 700, 2);
+      lines.forEach((line, j) => monDrawText(line, x + 22, y + 83 + j * 33, 29, "#ffffff", 700, 344));
+    });
+  } else if (d.preset === "roadmap") {
+    d.progress.forEach((p, i) => {
+      const y = 168 + i * 112;
+      monPanel(42, y, 1196, 98);
+      monDrawText(p.label, 66, y + 34, 26, "#ffffff", 700, 400);
+      monDrawText(p.detail, 470, y + 33, 20, "#b0d0e1", 500, 640);
+      monDrawText(p.value + "%", 1212, y + 34, 25, "#55eaff", 700, 100, "right");
+      monRound(66, y + 57, 1146, 18, 9);
+      c.fillStyle = "rgba(120,170,200,0.18)"; c.fill();
+      const grad = c.createLinearGradient(66, 0, 1212, 0);
+      grad.addColorStop(0, "#2875e8"); grad.addColorStop(1, "#42eaff");
+      monRound(66, y + 57, 1146 * p.value / 100, 18, 9);
+      c.fillStyle = grad; c.fill();
+    });
+    monDrawText("UPCOMING MILESTONES", 44, 530, 17, "#55eaff", 700, 600);
+    d.bullets.forEach((b, i) => {
+      const x = 42 + i * 404;
+      monPanel(x, 544, 388, 108);
+      monWrap(b, 348, 21, 500, 3).forEach((line, j) => monDrawText(line, x + 20, 578 + j * 27, 21, "#edf7ff", 500, 348));
+    });
+  } else if (d.chart) {
+    let y = 164;
+    const showCards = d.metrics.length && (d.preset !== "custom" || d.metrics.length <= 4);
+    if (showCards && d.preset !== "custom") {
+      monCards(d.metrics, 42, y, 1196, 104);
+      y += 120;
+    } else if (d.preset === "custom") {
+      const vals = d.chart.data.map((p) => p.value);
+      const total = vals.reduce((a, b) => a + b, 0);
+      const highest = d.chart.data.reduce((a, b) => b.value > a.value ? b : a, d.chart.data[0]);
+      monCards([
+        { label: "Data Points", value: vals.length },
+        { label: "Total", value: total },
+        { label: "Average", value: Math.round(total / vals.length * 100) / 100 },
+        { label: "Highest: " + highest.label, value: highest.value },
+      ], 42, y, 1196, 104);
+      y += 120;
+    }
+    if (d.bullets.length) {
+      monChart(d.chart, 42, y, 826, 654 - y);
+      monPanel(884, y, 354, 654 - y);
+      monDrawText("HIGHLIGHTS", 906, y + 35, 17, "#55eaff", 700, 310);
+      monBullets(d.bullets, 890, y + 52, 340, 654 - y - 66, false);
+    } else monChart(d.chart, 42, y, 1196, 654 - y);
+  } else {
+    let y = 166;
+    if (d.metrics.length) {
+      monCards(d.metrics, 42, y, 1196, 116);
+      y += 136;
+    }
+    if (d.bullets.length) monBullets(d.bullets, 42, y, 1196, 654 - y, true);
+    else if (!d.metrics.length) monDrawText("No additional details.", 640, 410, 26, "#a9cde0", 500, 1100, "center");
+  }
+
+  c.fillStyle = "rgba(55, 220, 255, 0.30)";
+  c.fillRect(42, 672, 1196, 1);
+  c.beginPath(); c.arc(51, 696, 5, 0, Math.PI * 2);
+  c.fillStyle = "#62f0b5"; c.fill();
+  const caption = monitor.present.phase === "speaking" && state.inXR ? monitor.present.caption : "";
+  monDrawText(caption || d.footer || "ONYX & NOVA  |  PRESENTATION MONITOR", 66, 702, 16, "#a9cde0", 600, 1010);
+  monDrawText("NOVA MR", 1238, 702, 15, "#55eaff", 700, 140, "right");
+  monitorTexture.needsUpdate = true;
+  monitor.draws++;
+}
+
+const monEl = (id) => document.getElementById(id);
+function monMessage(text, error = false) {
+  const el = monEl("monitor-message");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = error ? "#ff9eae" : "";
+}
+function monSyncUI() {
+  const d = monitor.data;
+  if (!d) return;
+  document.querySelectorAll("[data-monitor-preset]").forEach((b) => {
+    const active = b.dataset.monitorPreset === d.preset;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  const show = monEl("monitor-show");
+  if (show) show.checked = holoMonitor.visible;
+  const p = monitor.present.phase;
+  const status = monEl("monitor-status");
+  const label = p === "walking" ? "Walking to monitor" : p === "speaking" ? "Explaining" : !holoMonitor.visible ? "Hidden" :
+    (MONITOR_PRESET_NAMES[d.preset] || (d.preset === "portal" ? "Portal Data" : d.preset === "image" ? "Image" : "Custom Data"));
+  if (status && status.textContent !== label) status.textContent = label;
+  const stop = monEl("btn-monitor-stop");
+  if (stop) stop.disabled = p === "idle";
+  const clear = monEl("btn-monitor-clear-image");
+  if (clear) clear.disabled = !d.imageUrl;
+}
+
+function monSetVisible(on) {
+  holoMonitor.visible = !!on;
+  if (!on) {
+    if (monitor.present.phase !== "idle") monStop();
+    monitor.cameraTween = null;
+  } else monDraw();
+  monSyncUI();
+}
+
+function monLoadImage(url, token, done) {
+  const img = new Image();
+  img.decoding = "async";
+  if (!url.startsWith("data:")) {
+    img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
+  }
+  const timer = setTimeout(() => {
+    img.onload = img.onerror = null;
+    img.src = "";
+    done(null, token);
+  }, 15000);
+  img.onload = () => {
+    clearTimeout(timer);
+    try {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h) throw new Error("Empty image");
+      if (token !== monitor.imageToken) { done(null, token); return; }
+      const maxW = 1172, maxH = 720;
+      const scale = Math.min(1, maxW / w, maxH / h);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      done(canvas, token);
+    } catch { done(null, token); }
+  };
+  img.onerror = () => { clearTimeout(timer); done(null, token); };
+  img.src = url;
+}
+
+function monReleaseImage() {
+  if (monitor.image) {
+    monitor.image.width = 0;
+    monitor.image.height = 0;
+  }
+  monitor.image = null;
+}
+
+function monApply(d, preparedImage = null, options = {}) {
+  const previous = monitor.data;
+  if (d.imageUrl && previous && !previous.imageUrl) monitor.previous = previous;
+  monitor.imageToken++;
+  const token = monitor.imageToken;
+  monReleaseImage();
+  monitor.data = d;
+  monitor.image = preparedImage;
+  monitor.imageStatus = d.imageUrl && !preparedImage ? "Loading image…" : "";
+  if (options.show !== false && previous) holoMonitor.visible = true;
+  monDraw();
+  monSyncUI();
+
+  const startExplanation = () => {
+    if (token !== monitor.imageToken) return;
+    if (options.explainNow) monExplain();
+    else if (monitor.present.phase === "speaking") {
+      if (options.passive) monStop();
+      else monBeginSpeech();
+    }
+  };
+
+  if (d.imageUrl && !preparedImage) {
+    // Delay an explanation until the image has loaded or failed.
+    if (monitor.present.phase === "speaking") monStop();
+    monitor.pendingImageExplain = !!options.explainNow;
+    monLoadImage(d.imageUrl, token, (canvas) => {
+      if (token !== monitor.imageToken) {
+        if (canvas) { canvas.width = 0; canvas.height = 0; }
+        return;
+      }
+      monitor.image = canvas;
+      monitor.imageStatus = canvas ? "" : "Image could not be loaded. Use an uploaded image or a CORS-enabled URL.";
+      if (!canvas) monMessage(monitor.imageStatus, true);
+      else monMessage("");
+      monDraw();
+      const pending = monitor.pendingImageExplain;
+      monitor.pendingImageExplain = false;
+      if (pending) monExplain();
+    });
+  } else {
+    monitor.pendingImageExplain = false;
+    startExplanation();
+  }
+  return true;
+}
+
+function monSetPreset(id) {
+  const key = monResolvePreset(id);
+  if (!key) return false;
+  monMessage("");
+  return monApply(monPresetData(key));
+}
+
+function monParseCustom(title, text) {
+  const lines = String(text || "").slice(0, 6000).split(/\r?\n/)
+    .map((s) => s.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim()).filter(Boolean);
+  const metrics = [], bullets = [];
+  for (const line of lines) {
+    const m = line.match(/^(.{1,60}?)\s*[:=]\s*([+-]?\s*(?:[$₹€£])?\s*(?:\d[\d,]*(?:\.\d+)?|\.\d+))\s*(%|[a-zA-Z]{1,8})?$/);
+    if (m) {
+      const raw = m[2].replace(/\s/g, "");
+      const currency = (raw.match(/[$₹€£]/) || [""])[0];
+      const n = monNumber(raw.replace(/[$₹€£]/g, ""));
+      if (n !== null) {
+        metrics.push({ label: monText(m[1], 40), value: n, unit: m[3] || "", currency });
+        continue;
+      }
+    }
+    bullets.push(monText(line, 220));
+  }
+  const d = monNormalize({ title: monText(title, 90) || "Custom Data", bullets: lines.slice(0, 12) });
+  if (metrics.length >= 2) {
+    d.metrics = metrics.slice(0, 12).map(({ label, value, unit }) => ({ label, value, unit }));
+    d.chart = { type: "bar", title: "Data overview", data: metrics.slice(0, 12).map(({ label, value }) => ({ label, value })) };
+    d.bullets = bullets.filter(Boolean).slice(0, 12);
+    d.subtitle = "Custom data | " + metrics.length + " numeric values";
+    if (!d.bullets.length) {
+      const sorted = [...d.chart.data].sort((a, b) => b.value - a.value);
+      d.bullets = [
+        "Highest: " + sorted[0].label + " (" + monFormat(sorted[0].value) + ").",
+        "Lowest: " + sorted[sorted.length - 1].label + " (" + monFormat(sorted[sorted.length - 1].value) + ").",
+      ];
+    }
+  } else {
+    d.subtitle = "Custom notes";
+    d.bullets = lines.slice(0, 12).map((l) => monText(l, 220)).filter(Boolean);
+  }
+  d.footer = "CUSTOM DATA  |  NOVA PRESENTATION";
+  return d;
+}
+
+async function monUpload(file) {
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    monMessage("Choose an image file.", true);
+    return;
+  }
+  if (file.size > (isIOS ? 15 : 30) * 1024 * 1024) {
+    monMessage("This image is too large. Choose a smaller image.", true);
+    return;
+  }
+  const tokenAtStart = ++monitor.imageToken;
+  // Invalidate any earlier pending image load without leaving the display stuck.
+  if (monitor.data?.imageUrl && !monitor.image) {
+    monitor.imageStatus = "Loading image…";
+  }
+  const url = URL.createObjectURL(file);
+  monMessage("Loading image…");
+  try {
+    const img = new Image();
+    img.decoding = "async";
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error("Could not read this image."));
+      img.src = url;
+    });
+    if (tokenAtStart !== monitor.imageToken) return;
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error("Could not read this image.");
+    const scale = Math.min(1, 1172 / img.naturalWidth, 720 / img.naturalHeight);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    const title = monText(monEl("monitor-title").value, 90) ||
+      monText(file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "), 90) || "Uploaded Image";
+    const d = monNormalize({ title, subtitle: "Uploaded image | Displayed in its original aspect ratio" });
+    d.preset = "image";
+    d.imageUrl = canvas.toDataURL("image/png");
+    // JPEG is smaller for photographs; preserve PNG transparency only when needed.
+    if (d.imageUrl.length > 1500000) d.imageUrl = canvas.toDataURL("image/jpeg", 0.9);
+    d.footer = "LOCAL IMAGE  |  STAYS IN THIS BROWSER";
+    monApply(d, canvas);
+    monMessage("");
+  } catch (err) {
+    if (tokenAtStart === monitor.imageToken) {
+      monMessage(err?.message || "Could not read this image.", true);
+      if (monitor.data?.imageUrl && !monitor.image) monApply(monitor.data);
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function monClearImage() {
+  if (!monitor.data?.imageUrl) return;
+  const previous = monitor.previous || monPresetData("briefing");
+  monitor.previous = null;
+  monEl("monitor-file").value = "";
+  monMessage("");
+  monApply(previous);
+}
+
+function monPresenterSpot() {
+  holoMonitor.updateMatrixWorld(true);
+  const obstacles = navObstacles();
+  const candidates = [
+    [-1.43, 0, 0.40], [-1.43, 0, 0.70], [-1.50, 0, 0.15],
+    [1.30, 0, 0.40], [-1.15, 0, 0.85], [0, 0, 0.85],
+  ];
+  for (const c of candidates) {
+    const p = navToRoom(holoMonitor, new THREE.Vector3(...c));
+    p.y = 0;
+    if (!navBlocked(p, obstacles, 0.23)) return p;
+  }
+  const p = navToRoom(holoMonitor, new THREE.Vector3(-1.30, 0, 0.40));
+  return navNearestFree(p, obstacles, 0.20, 1.5);
+}
+
+function monPresenterYaw(p = novaRoot.position) {
+  const normal = holoMonitor.rotation.y;
+  const viewer = new THREE.Vector3(
+    p.x + Math.sin(normal) * 3,
+    0,
+    p.z + Math.cos(normal) * 3
+  );
+  const base = Math.atan2(viewer.x - p.x, viewer.z - p.z);
+  const toward = Math.atan2(holoMonitor.position.x - p.x, holoMonitor.position.z - p.z);
+  return navAngle(base + THREE.MathUtils.clamp(navAngle(toward - base), -0.32, 0.32));
+}
+
+function monFocus() {
+  if (!holoMonitor.visible) monSetVisible(true);
+  if (state.inXR) {
+    showXRToast("The presentation monitor is in the command area.", 1800);
+    return false;
+  }
+  roomRoot.updateMatrixWorld(true);
+  holoMonitor.updateMatrixWorld(true);
+  const spot = monitor.present.phase === "speaking" && novaRoot ? novaRoot.position.clone() : monPresenterSpot();
+  const points = [];
+  for (const x of [-MONITOR_W / 2 - 0.04, MONITOR_W / 2 + 0.04]) {
+    for (const y of [MONITOR_Y - MONITOR_H / 2 - 0.08, MONITOR_Y + MONITOR_H / 2 + 0.04]) {
+      points.push(holoMonitor.localToWorld(new THREE.Vector3(x, y, 0)));
+    }
+  }
+  for (const dx of [-0.34, 0.34]) {
+    for (const y of [0, 1.88]) points.push(roomRoot.localToWorld(new THREE.Vector3(spot.x + dx, y, spot.z)));
+  }
+
+  const W = window.innerWidth, H = window.innerHeight;
+  let left = 12, rightEdge = W - 12, top = 62, bottom = H - 72;
+  const hud = monEl("hud-panel");
+  if (hud && !hud.classList.contains("collapsed")) {
+    const r = hud.getBoundingClientRect();
+    if (W > 768) left = Math.max(left, Math.min(r.right + 12, W * 0.45));
+    else {
+      // On portrait screens, give the focused presentation the full view.
+      hud.classList.add("collapsed");
+    }
+  }
+  const availW = Math.max(0.3, (rightEdge - left) / W);
+  const availH = Math.max(0.3, (bottom - top) / H);
+  const ndcX = ((left + rightEdge) / 2) / W * 2 - 1;
+  const ndcY = 1 - ((top + bottom) / 2) / H * 2;
+  const worldQ = holoMonitor.getWorldQuaternion(new THREE.Quaternion());
+
+  const blockers = [];
+  for (const def of PROP_DEFS) {
+    const node = propNodes[def.key];
+    if (node && def.key !== "floorPad" && isChainVisible(node)) blockers.push(node);
+  }
+  for (const screen of interactiveScreens) if (isChainVisible(screen)) blockers.push(screen);
+  if (droneRoot && isChainVisible(droneRoot)) blockers.push(droneRoot);
+  const samples = [
+    holoMonitor.localToWorld(new THREE.Vector3(0, MONITOR_Y, 0.02)),
+    holoMonitor.localToWorld(new THREE.Vector3(-0.75, MONITOR_Y - 0.4, 0.02)),
+    holoMonitor.localToWorld(new THREE.Vector3(0.75, MONITOR_Y - 0.4, 0.02)),
+    holoMonitor.localToWorld(new THREE.Vector3(-0.75, MONITOR_Y + 0.4, 0.02)),
+    holoMonitor.localToWorld(new THREE.Vector3(0.75, MONITOR_Y + 0.4, 0.02)),
+    roomRoot.localToWorld(new THREE.Vector3(spot.x, 1.55, spot.z)),
+    roomRoot.localToWorld(new THREE.Vector3(spot.x, 1.0, spot.z)),
+    roomRoot.localToWorld(new THREE.Vector3(spot.x, 0.35, spot.z)),
+  ];
+
+  const calculate = (yawOffset, elevation, fov) => {
+    const q = worldQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(NAV_UP, yawOffset));
+    const forward = new THREE.Vector3(0, elevation, 1).normalize().applyQuaternion(q);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+    const up = new THREE.Vector3().crossVectors(forward, right).normalize();
+    const center = new THREE.Vector3();
+    for (const axis of [right, up, forward]) {
+      const vals = points.map((p) => p.dot(axis));
+      center.addScaledVector(axis, (Math.min(...vals) + Math.max(...vals)) / 2);
+    }
+    const tanV = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+    const tanH = tanV * camera.aspect;
+    let distance = 1.2;
+    for (const p of points) {
+      const v = p.clone().sub(center);
+      const depth = v.dot(forward);
+      distance = Math.max(distance,
+        Math.abs(v.dot(right)) / (tanH * availW * 0.92) + depth,
+        Math.abs(v.dot(up)) / (tanV * availH * 0.92) + depth);
+    }
+    const target = center.clone()
+      .addScaledVector(right, -ndcX * distance * tanH)
+      .addScaledVector(up, -ndcY * distance * tanV);
+    const position = target.clone().addScaledVector(forward, distance);
+    return { position, target, fov, distance };
+  };
+
+  const baseFov = monitor.baseFov || camera.fov;
+  const fovs = camera.aspect < 0.8 ? [78, 90, 100] :
+    (left > 12 ? [baseFov, 58, 65] : [baseFov, 58]);
+  let best = null;
+  const ray = new THREE.Raycaster();
+  for (const fov of fovs) {
+    for (const [yawOffset, elevation] of [[0, 0.22], [0.20, 0.25], [-0.20, 0.25], [0.38, 0.30], [-0.38, 0.30], [0, 0.48], [0.25, 0.55], [0, 0.72]]) {
+      const c = calculate(yawOffset, elevation, fov);
+      const local = roomRoot.worldToLocal(c.position.clone());
+      let score = Math.abs(yawOffset) * (camera.aspect < 0.8 ? 8 : 3) + Math.abs(elevation - 0.22) * 4 + (fov - baseFov) * (camera.aspect < 0.8 ? 0.015 : 0.035);
+      if (Math.abs(local.x) > ROOM.halfW - 0.25 || local.z > ROOM.zFront - 0.25 ||
+          local.z < ROOM.zBack + 0.25 || local.y > ROOM.h - 0.2 || local.y < 0.3) score += 100;
+      for (const sample of samples) {
+        const dir = sample.clone().sub(c.position);
+        const dist = dir.length();
+        ray.set(c.position, dir.normalize());
+        ray.near = 0;
+        ray.far = Math.max(0, dist - 0.08);
+        if (ray.intersectObjects(blockers, true).some((hit) => isChainVisible(hit.object))) score += 12;
+      }
+      // Prefer a camera in front of the desk screens, close to the presenter.
+      if (local.z > -0.55) score += Math.min(4, (local.z + 0.55) * 1.5);
+      if (!best || score < best.score) best = { ...c, score };
+    }
+    if (best && best.score < 2) break;
+  }
+
+  if (!monitor.baseFov) monitor.baseFov = camera.fov;
+  monitor.cameraTween = {
+    start: performance.now(), duration: 1100,
+    fromPos: camera.position.clone(), fromTarget: controls.target.clone(),
+    toPos: best.position, toTarget: best.target,
+    fromFov: camera.fov, toFov: best.fov,
+  };
+  return true;
+}
+
+function monSentence(s) {
+  const t = String(s || "").trim();
+  if (!t) return "";
+  return /[.!?]$/.test(t) ? t : t + ".";
+}
+function monExplanation() {
+  const d = monitor.data;
+  if (!d) return [];
+  const out = [];
+  if (d.imageUrl) {
+    out.push(monitor.image
+      ? "This slide shows " + monSentence(d.title)
+      : "The image for " + d.title + " could not be loaded.");
+    for (const b of d.bullets.slice(0, 3)) out.push(monSentence(b));
+    if (monitor.image) out.push("You can use Focus Monitor to take a closer look at the details.");
+    return out;
+  }
+  if (d.preset === "live") {
+    const l = monLive();
+    return [
+      "Here is the live status of the room. The current time is " + l.time.slice(0, 5) + " India Standard Time.",
+      "I am wearing " + l.outfit.replace(/^Nova\s*[—-]\s*/, "") + ", and the room lighting is set to " + l.lighting + ".",
+      "The room is running at " + l.fps + " frames per second, and the music is " + l.music.toLowerCase() + ".",
+    ];
+  }
+  if (d.preset === "briefing") {
+    return [
+      "Welcome to the ONYX and NOVA operating system briefing.",
+      "ONYX coordinates your projects, information, and daily workflows, while I help with voice commands, movement, and presentations.",
+      "This room has four Nova avatars, fifty-five body joints, thirty-two facial expressions, and fourteen animations.",
+      "The monitor is also ready to receive live data from the web portal.",
+    ];
+  }
+  if (d.preset === "kpi") {
+    return [
+      "This is the KPI analytics overview, using illustrative demo data.",
+      "Activity grew from 40 in the first quarter to 56 in the second, 73 in the third, and 92 in the fourth.",
+      "That is a total increase of 130 percent, with the largest quarterly gain between the third and fourth quarters.",
+      "Engagement is 88 percent, and 96 percent of tasks are completed.",
+    ];
+  }
+  if (d.preset === "roadmap") {
+    return [
+      "Here is our development roadmap, with illustrative planning progress.",
+      "The Quest 3 mixed reality room is at 80 percent, and it is the next experience to refine.",
+      "The web portal bridge is at 35 percent. It will bring live portal data to this monitor.",
+      "Unreal Engine 5.7 is at 20 percent, and will expand the ONYX and NOVA world.",
+    ];
+  }
+
+  out.push("Let me explain " + monSentence(d.title));
+  if (d.subtitle && d.preset !== "custom") out.push(monSentence(d.subtitle));
+  if (d.chart?.data?.length) {
+    const data = d.chart.data;
+    const unitFor = (label) => {
+      const m = d.metrics.find((x) => x.label === label);
+      return m?.unit === "%" ? " percent" : m?.unit ? " " + m.unit : "";
+    };
+    const spoken = data.slice(0, 6).map((p) => p.label + " is " + monFormat(p.value) + unitFor(p.label));
+    for (let i = 0; i < spoken.length; i += 3) out.push(monSentence(spoken.slice(i, i + 3).join(", ")));
+    const high = data.reduce((a, b) => b.value > a.value ? b : a, data[0]);
+    out.push("The highest value is " + high.label + ", at " + monFormat(high.value) + unitFor(high.label) + ".");
+  } else if (d.metrics.length) {
+    out.push(monSentence(d.metrics.slice(0, 4).map((m) => m.label + " is " + monValue(m).replace(/%/g, " percent")).join(", ")));
+  }
+  for (const b of d.bullets.slice(0, 4)) out.push(monSentence(b));
+  return out;
+}
+
+function monSplitCaptions(sentences) {
+  const result = [];
+  for (const sentence of sentences) {
+    const words = sentence.split(/\s+/).filter(Boolean);
+    let chunk = [];
+    for (const word of words) {
+      if (chunk.length && (chunk.join(" ").length + word.length + 1 > 145)) {
+        result.push(chunk.join(" "));
+        chunk = [];
+      }
+      chunk.push(word);
+    }
+    if (chunk.length) result.push(chunk.join(" "));
+  }
+  return result.slice(0, 16);
+}
+
+function monCaption(text) {
+  const el = monEl("monitor-caption");
+  monitor.present.caption = text || "";
+  if (el) {
+    monEl("monitor-caption-text").textContent = text || "";
+    el.hidden = !text;
+  }
+}
+
+function monAnim(name) {
+  if (!state.animNames.includes(name) && !novaActions.has(name)) return;
+  if (state.avatarId === "meshy_b1" && !novaActions.has(name)) {
+    name = novaActions.has("TalkOpen") && name.startsWith("Talk") ? "TalkOpen" : "Idle";
+  }
+  if (state.currentAnim === name) return;
+  navInternalAnim = true;
+  try { playAnimation(name); } finally { navInternalAnim = false; }
+}
+
+function monCancelSpeech() {
+  const p = monitor.present;
+  if (p.utterance) {
+    p.utterance = null;
+    try { window.speechSynthesis?.cancel(); } catch { /* Speech is optional. */ }
+    face.speech = null;
+  }
+}
+
+function monStop(options = {}) {
+  const p = monitor.present;
+  monitor.pendingImageExplain = false;
+  monitor.queuedExplain = false;
+  if (p.phase === "idle") {
+    monCaption("");
+    monSyncUI();
+    return false;
+  }
+  const request = p.request;
+  clearInterval(p.timer);
+  p.timer = null;
+  p.token++;
+  p.phase = "idle";
+  p.request = null;
+  monCancelSpeech();
+  monCaption("");
+  if (options.restore !== false) {
+    if (nav.furniture && nav.phase === "exit") {
+      if (nav.request === request) nav.request = { type: "stand", anim: "Idle" };
+    } else if (!nav.furniture) {
+      if (request && nav.request === request && (nav.phase === "walk" || nav.phase === "turn")) {
+        nav.phase = "free";
+        nav.path = [];
+        nav.request = null;
+        nav.action = "stand";
+        navMarker.visible = false;
+      }
+      monAnim("Idle");
+      navSyncUI();
+    }
+  }
+  monSyncUI();
+  if (state.inXR) monDraw();
+  return true;
+}
+
+function monReady() {
+  return !!novaRoot && !!document.getElementById("loader")?.classList.contains("hidden") && !avatarSwitching;
+}
+
+function monUnlockSpeech() {
+  // iOS Safari requires the first speech call to occur during a user gesture.
+  if (!isIOS || !("speechSynthesis" in window)) return;
+  try {
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    window.speechSynthesis.speak(u);
+  } catch { /* Timer-based captions remain available. */ }
+}
+
+function monExplain() {
+  if (!monReady()) {
+    if (!document.getElementById("loader")?.classList.contains("hidden") || avatarSwitching) {
+      monitor.queuedExplain = true;
+      return true;
+    }
+    return false;
+  }
+  if (!holoMonitor.visible) monSetVisible(true);
+  if (state.sceneMode === "props") setSceneMode("full");
+  if (monitor.data?.imageUrl && !monitor.image && monitor.imageStatus === "Loading image…") {
+    monitor.pendingImageExplain = true;
+    return true;
+  }
+
+  const p = monitor.present;
+  if (p.phase !== "idle") monStop();
+  clearTimeout(talkReturnTimer);
+  try {
+    if ("speechSynthesis" in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) window.speechSynthesis.cancel();
+  } catch { /* Speech is optional. */ }
+  face.speech = null;
+
+  const spot = monPresenterSpot();
+  let pathStart = novaRoot.position;
+  if (nav.furniture && nav.approach) {
+    pathStart = navToRoom(propNodes[nav.furniture], nav.approach);
+  }
+  const path = monFindPath(pathStart, spot);
+  if (!path) {
+    monMessage("Nova cannot find a clear path to the monitor.", true);
+    return false;
+  }
+  monitorInternal = true;
+  let ok = false;
+  try { ok = novaMoveTo("floor", spot); }
+  finally { monitorInternal = false; }
+  if (!ok) return false;
+
+  p.token++;
+  p.phase = "walking";
+  p.request = nav.request;
+  p.request.presenter = true;
+  p.request.yaw = monPresenterYaw(spot);
+  p.walkStart = 0;
+  navMarker.visible = false;
+  navSyncUI();
+  monCaption("Nova is walking to the presentation monitor…");
+  monSyncUI();
+  return true;
+}
+
+function monBeginSpeech() {
+  const p = monitor.present;
+  clearInterval(p.timer);
+  monCancelSpeech();
+  p.token++;
+  p.phase = "speaking";
+  p.segments = monSplitCaptions(monExplanation());
+  p.index = -1;
+  p.gesture = 0;
+  p.gestureTime = performance.now();
+  monAnim("TalkOpen");
+  monNextSegment();
+  if (p.phase === "speaking") {
+    p.timer = setInterval(monSpeechTick, 100);
+  }
+  monSyncUI();
+}
+
+function monNextSegment() {
+  const p = monitor.present;
+  monCancelSpeech();
+  p.index++;
+  if (p.index >= p.segments.length) {
+    monStop();
+    return;
+  }
+  const text = p.segments[p.index];
+  monCaption(text);
+  p.segmentStart = performance.now();
+  const words = text.split(/\s+/).length;
+  p.duration = Math.max(2200, words * 390 + 650);
+  p.tts = "none";
+  const token = p.token, index = p.index;
+  const marker = {};
+  p.utterance = marker;
+  const current = () => p.token === token && p.index === index && p.phase === "speaking" && p.utterance === marker;
+  try {
+    novaSay(text, {
+      start: () => { if (current()) p.tts = "speaking"; },
+      end: () => { if (current()) p.tts = "ended"; },
+      error: () => { if (current()) p.tts = "error"; },
+    });
+    if (!("speechSynthesis" in window) || !face.speech) {
+      p.tts = "error";
+      p.utterance = null;
+    }
+  } catch {
+    p.tts = "error";
+    p.utterance = null;
+  }
+  if (state.inXR) monDraw();
+}
+
+function monSpeechTick() {
+  const p = monitor.present;
+  if (p.phase !== "speaking") return;
+  const elapsed = performance.now() - p.segmentStart;
+  if (p.tts === "ended") {
+    // Some browsers immediately end speech when audio is unavailable.
+    if (elapsed >= 900) { monNextSegment(); return; }
+    p.tts = "error";
+  }
+  if (p.tts === "speaking") {
+    if (elapsed > p.duration * 2.2 + 4000) monNextSegment();
+    return;
+  }
+  if (elapsed >= p.duration) monNextSegment();
+}
+
+function monInterrupt() {
+  if (monitorInternal) return;
+  if (monitor.present.phase !== "idle" || monitor.pendingImageExplain || monitor.queuedExplain) {
+    monStop({ restore: false });
+  }
+}
+
+function monUpdate(dt) {
+  const p = monitor.present;
+  if (monitor.queuedExplain && monReady()) {
+    monitor.queuedExplain = false;
+    monExplain();
+  }
+  if (p.phase === "walking") {
+    if (isHeld("nova")) {
+      monStop({ restore: false });
+    } else if (nav.request !== p.request) {
+      monStop({ restore: false });
+    } else if (nav.phase === "free" && !nav.furniture && !avatarSwitching) {
+      monBeginSpeech();
+    } else if ((p.walkStart += dt) > 45) {
+      monStop();
+      monMessage("Nova could not reach the monitor. Please try again.", true);
+    }
+  } else if (p.phase === "speaking") {
+    if (isHeld("nova")) {
+      monStop({ restore: false });
+    } else if (!avatarSwitching) {
+      navTurn(monPresenterYaw(), dt, 4);
+      if (performance.now() - p.gestureTime > 3200) {
+        p.gestureTime = performance.now();
+        p.gesture++;
+      }
+      const desired = p.gesture % 2 === 0 ? "TalkOpen" : "TalkPassionate";
+      if (state.currentAnim !== desired) monAnim(desired);
+    }
+  }
+
+  const tween = monitor.cameraTween;
+  if (tween) {
+    if (state.inXR) monitor.cameraTween = null;
+    else {
+      const t = Math.min(1, (performance.now() - tween.start) / tween.duration);
+      const e = t * t * (3 - 2 * t);
+      camera.position.lerpVectors(tween.fromPos, tween.toPos, e);
+      controls.target.lerpVectors(tween.fromTarget, tween.toTarget, e);
+      if (tween.toFov) {
+        camera.fov = THREE.MathUtils.lerp(tween.fromFov, tween.toFov, e);
+        camera.updateProjectionMatrix();
+      }
+      if (t >= 1) monitor.cameraTween = null;
+    }
+  }
+}
+
+function monMeshyGesture() {
+  if (monitor.present.phase !== "speaking" || state.avatarId !== "meshy_b1" || !b1Root || nav.furniture) return;
+  const names = ["LeftArm", "LeftForeArm"];
+  const bones = names.map(navMeshyBone);
+  if (bones.some((b) => !b)) return;
+  navMeshySaved = bones.map((node) => ({ node, position: node.position.clone(), quaternion: node.quaternion.clone() }));
+  const t = performance.now() / 1000;
+  const w = 0.55 + 0.25 * Math.sin(t * 1.8);
+  navMeshyAim("LeftArm", "LeftForeArm", new THREE.Vector3(0.75, -0.25 + Math.sin(t * 2) * 0.08, 0.35), w);
+  navMeshyAim("LeftForeArm", "LeftHand", new THREE.Vector3(0.85, 0.05, 0.30), w);
+}
+
+/*
+ * Soniya / ONYX-NOVA web portal bridge
+ * -----------------------------------
+ * window.NOVA_MONITOR.setData({
+ *   title: "Weekly Report",
+ *   subtitle: "Updated today",
+ *   bullets: ["First highlight", "Second highlight"],
+ *   metrics: [{ label: "Users", value: 120, unit: "" }],
+ *   chart: { type: "combo", labels: ["Q1", "Q2"], values: [40, 82] },
+ *   imageUrl: "https://example.com/slide.png", // optional; HTTPS or raster data URL
+ *   explainNow: false
+ * });
+ * setPreset("briefing" | "kpi" | "roadmap" | "live") selects a built-in slide.
+ * explain() walks Nova to the monitor and explains the current slide.
+ * stop() ends the presentation. getData() returns a copy of the current slide.
+ *
+ * Cross-window usage:
+ * iframe.contentWindow.postMessage({ type: "NOVA_MONITOR_DATA", ...payload }, targetOrigin);
+ * Also supported: { type: "NOVA_MONITOR_PRESET", preset: "kpi" },
+ * { type: "NOVA_MONITOR_EXPLAIN" }, and { type: "NOVA_MONITOR_STOP" }.
+ *
+ * Accepted senders: this window, same-origin windows, known ONYX portal origins,
+ * and the direct parent/opener window. To restrict a future portal integration,
+ * set <meta name="nova-monitor-origins" content="https://portal.example.com">.
+ * When that meta tag is present, only same-origin and the listed origins are accepted.
+ */
+const MONITOR_PORTAL_ORIGINS = new Set([
+  "https://knightrk.github.io",
+  "https://onyx-nova-v7-test.pages.dev",
+]);
+
+function monTrustedMessage(event) {
+  const origin = event.origin;
+  if (!origin || origin === "null") return false;
+  if (origin === window.location.origin) return true;
+  const configured = document.querySelector('meta[name="nova-monitor-origins"]');
+  if (configured) {
+    return configured.content.split(",").map((s) => s.trim()).filter(Boolean).includes(origin);
+  }
+  if (MONITOR_PORTAL_ORIGINS.has(origin)) return true;
+  let secure = false;
+  try {
+    const u = new URL(origin);
+    secure = u.protocol === "https:" || ((u.hostname === "localhost" || u.hostname === "127.0.0.1") && u.protocol === "http:");
+  } catch { return false; }
+  if (!secure) return false;
+  return (window.parent !== window && event.source === window.parent) ||
+    (!!window.opener && event.source === window.opener);
+}
+
+function monSetData(payload, source = "custom") {
+  try {
+    const d = monNormalize(payload);
+    if (!d) return false;
+    d.preset = source;
+    if (payload.imageUrl !== undefined && payload.imageUrl !== null && payload.imageUrl !== "" && !d.imageUrl) {
+      monMessage("The supplied image URL is not supported.", true);
+      return false;
+    }
+    monMessage("");
+    return monApply(d, null, { explainNow: payload.explainNow === true, passive: source === "portal" });
+  } catch {
+    monMessage("The monitor data could not be read.", true);
+    return false;
+  }
+}
+
+window.NOVA_MONITOR = Object.freeze({
+  setData: (payload) => monSetData(payload, "portal"),
+  setPreset: (id) => monSetPreset(id),
+  explain: () => monExplain(),
+  stop: () => monStop(),
+  getData: () => monitor.data ? JSON.parse(JSON.stringify({
+    ...monitor.data,
+    visible: holoMonitor.visible,
+    presentation: monitor.present.phase,
+    imageLoaded: !!monitor.image,
+  })) : null,
+});
+
+window.addEventListener("message", (event) => {
+  try {
+    if (!monTrustedMessage(event)) return;
+    const msg = event.data;
+    if (!monObj(msg) || typeof msg.type !== "string") return;
+    if (!["NOVA_MONITOR_DATA", "NOVA_MONITOR_PRESET", "NOVA_MONITOR_EXPLAIN", "NOVA_MONITOR_STOP"].includes(msg.type)) return;
+    const now = performance.now();
+    let ok = false;
+    if (msg.type === "NOVA_MONITOR_DATA") ok = monSetData(msg, "portal");
+    else if (msg.type === "NOVA_MONITOR_PRESET") ok = monSetPreset(msg.preset);
+    else if (msg.type === "NOVA_MONITOR_EXPLAIN") ok = monExplain();
+    else if (msg.type === "NOVA_MONITOR_STOP") ok = monStop();
+    if (event.source && event.source !== window && typeof event.source.postMessage === "function") {
+      event.source.postMessage({
+        type: "NOVA_MONITOR_ACK", ok,
+        requestId: typeof msg.requestId === "string" ? monText(msg.requestId, 80) : null,
+      }, event.origin);
+    }
+  } catch { /* Ignore malformed messages from other windows. */ }
+});
+
+{
+  document.querySelectorAll("[data-monitor-preset]").forEach((b) => {
+    b.addEventListener("click", () => monSetPreset(b.dataset.monitorPreset));
+  });
+  monEl("monitor-show").addEventListener("change", (e) => monSetVisible(e.target.checked));
+  monEl("btn-monitor-focus").addEventListener("click", monFocus);
+  const explainClick = () => {
+    monUnlockSpeech();
+    monExplain();
+  };
+  monEl("btn-monitor-explain").addEventListener("click", explainClick);
+  monEl("btn-monitor-present").addEventListener("click", () => {
+    monUnlockSpeech();
+    if (monExplain()) monFocus();
+  });
+  monEl("btn-monitor-stop").addEventListener("click", () => monStop());
+  monEl("btn-monitor-caption-stop").addEventListener("click", () => monStop());
+  monEl("monitor-custom-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const title = monEl("monitor-title").value;
+    const text = monEl("monitor-data").value;
+    if (!title.trim() && !text.trim()) {
+      monMessage("Enter a title or some data first.", true);
+      return;
+    }
+    monMessage("");
+    monApply(monParseCustom(title, text));
+  });
+  monEl("btn-monitor-upload").addEventListener("click", () => monEl("monitor-file").click());
+  monEl("monitor-file").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) monUpload(file);
+    e.target.value = "";
+  });
+  monEl("btn-monitor-clear-image").addEventListener("click", monClearImage);
+  controls.addEventListener("start", () => { monitor.cameraTween = null; });
+
+  monitorScreen.userData.holoScreen = {
+    handleUV: () => false,
+  };
+  monApply(monPresetData("briefing"), null, { show: false });
+  const tickClock = () => {
+    if (monitor.data?.preset === "live" && holoMonitor.visible) monDraw();
+    setTimeout(tickClock, 1000 - (Date.now() % 1000) + 5);
+  };
+  setTimeout(tickClock, 1000 - (Date.now() % 1000) + 5);
+}
+
 // ---------- Animation Loop ----------
 const clock = new THREE.Clock();
 let frameCount = 0;
@@ -6211,6 +7764,7 @@ renderer.setAnimationLoop(() => {
   const elapsed = clock.elapsedTime;
 
   updateNovaNavigation(dt);
+  monUpdate(dt);
   navRestoreMeshy();
 
   if (state.avatarId === "black_outfit" || state.avatarId === "white_denim") updateEgKinVrm(dt, elapsed, egkinVrm, egkinRoot);
@@ -6218,6 +7772,7 @@ renderer.setAnimationLoop(() => {
   else if (novaMixer) {
     novaMixer.update(dt);
     navApplyMeshyPose();
+    monMeshyGesture();
   }
 
   // Scroll hologram scanlines
@@ -6236,9 +7791,9 @@ renderer.setAnimationLoop(() => {
       droneRoot.position.y = 1.62 + Math.sin(elapsed * 2.2) * 0.08;
       droneRoot.rotation.y = -ang + Math.PI * 1.5;
     } else {
-      droneRoot.position.x = 1.08 + Math.sin(elapsed * 0.9) * 0.06;
+      droneRoot.position.x = (holoMonitor.visible ? -1.05 : 1.08) + Math.sin(elapsed * 0.9) * 0.06;
       droneRoot.position.z = -2.18 + Math.cos(elapsed * 0.7) * 0.05;
-      droneRoot.position.y = 1.58 + Math.sin(elapsed * 2.0) * 0.065;
+      droneRoot.position.y = (holoMonitor.visible ? 2.35 : 1.58) + Math.sin(elapsed * 2.0) * 0.065;
       droneRoot.rotation.y = Math.PI - 0.35 + Math.sin(elapsed * 0.6) * 0.12;
     }
     droneRoot.rotation.z = Math.sin(elapsed * 1.5) * 0.04;
@@ -6272,6 +7827,18 @@ renderer.setAnimationLoop(() => {
     document.getElementById("pill-fps").textContent = String(state.fps);
     frameCount = 0;
     lastFpsTime = now;
+  }
+
+  document.body.classList.toggle("monitor-presenting", monitor.present.phase !== "idle");
+  const monitorHud = document.getElementById("hud-panel");
+  document.body.classList.toggle("monitor-hud-collapsed", monitorHud.classList.contains("collapsed"));
+  if (monitor.present.phase !== "idle") {
+    const caption = document.getElementById("monitor-caption");
+    let bottom = "";
+    if (window.innerWidth <= 768 && !monitorHud.classList.contains("collapsed")) {
+      bottom = Math.max(16, window.innerHeight - monitorHud.getBoundingClientRect().top + 10) + "px";
+    }
+    if (caption.style.bottom !== bottom) caption.style.bottom = bottom;
   }
 
   updateXRInteractions(dt);
@@ -6561,7 +8128,10 @@ function pickFemaleVoice() {
 }
 
 let talkReturnTimer = null;
-function novaSay(text) {
+function novaSay(text, callbacks = null) {
+  if (!callbacks && monitor.present.phase !== "idle") {
+    monStop();
+  }
   if (!("speechSynthesis" in window)) return;
   try {
     face.speech = null;
@@ -6573,9 +8143,15 @@ function novaSay(text) {
       if (face.speech !== speech) return;
       speech.active = true;
       speech.started = performance.now();
+      callbacks?.start?.();
     };
-    u.onend = u.onerror = () => {
+    u.onend = () => {
       if (face.speech === speech) face.speech = null;
+      callbacks?.end?.();
+    };
+    u.onerror = () => {
+      if (face.speech === speech) face.speech = null;
+      callbacks?.error?.();
     };
     u.onpause = () => { if (face.speech === speech) speech.paused = true; };
     u.onresume = () => { if (face.speech === speech) speech.paused = false; };
@@ -6605,6 +8181,17 @@ function hasWord(t, words) {
 
 function handleVoiceCommand(raw) {
   const t = String(raw || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  if (/(^|\s)(stop|cancel|end)\s+(the\s+)?(explaining|explanation|presentation|presenting)(\s|$)/.test(t) ||
+      (monitor.present.phase !== "idle" && /^(nova\s+)?(stop|ruko|ruk|bas)$/.test(t))) {
+    monStop();
+    return;
+  }
+  if (/\bexplain\s+(?:(?:the|this|that|me|to me)\s+)*(?:screen|monitor|presentation|slide|data)\b/.test(t) ||
+      /\b(?:screen|monitor)\s+(?:ko\s+)?(?:explain|samjhao|samjha|samjhaao)\b/.test(t)) {
+    monUnlockSpeech();
+    monExplain();
+    return;
+  }
   const wantsOff = hasWord(t, ["off", "band", "stop", "rok", "roko", "close", "hide", "hatao", "pause"]);
   const wantsOn = hasWord(t, ["on", "chalu", "chalao", "start", "play", "dikhao", "kholo", "lagao", "bajao"]);
 
