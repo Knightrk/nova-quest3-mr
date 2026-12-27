@@ -6,6 +6,16 @@ import { XRControllerModelFactory } from "three/addons/webxr/XRControllerModelFa
 import { XRHandModelFactory } from "three/addons/webxr/XRHandModelFactory.js";
 import { VRMLoaderPlugin } from "@pixiv/three-vrm";
 
+// Quest 3 reports an Android-like user agent but must keep the full HD avatars.
+const isQuestBrowser = /OculusBrowser|Quest/i.test(navigator.userAgent);
+const isIOS = !isQuestBrowser && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const isMobileDevice = !isQuestBrowser && (isIOS || /Android|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 768);
+const AVATAR_FILES = {
+  base: isMobileDevice ? "nova_egkin_mobile.vrm" : "nova_egkin_hd.vrm",
+  bikini: isMobileDevice ? "nova_egkin_bikini_mobile.vrm" : "nova_egkin_bikini_hd.vrm",
+  meshy: "nova_b1_mr.glb",
+};
+
 // ---------- Configuration ----------
 const ANIM_LABELS = {
   Idle: "Idle",
@@ -91,12 +101,12 @@ const state = {
 // ---------- Renderer & Scene ----------
 const container = document.getElementById("canvas-container");
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileDevice ? (isIOS ? 1.25 : 1.5) : 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.96;
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !isIOS;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType("local-floor");
@@ -131,7 +141,7 @@ scene.add(hemiLight);
 const keyLight = new THREE.DirectionalLight(0xfff5e8, 1.85);
 keyLight.position.set(2.4, 4.2, 2.6);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.mapSize.set(isMobileDevice ? 512 : 1024, isMobileDevice ? 512 : 1024);
 keyLight.shadow.camera.near = 0.5;
 keyLight.shadow.camera.far = 14;
 keyLight.shadow.camera.left = -4.5;
@@ -503,7 +513,7 @@ function addBox(parent, w, h, d, mat, x, y, z, { cast = false, receive = true } 
   novaSpot.position.set(-0.7, h - 0.22, -1.6);
   novaSpot.target.position.set(0, 1.38, -2.5);
   novaSpot.castShadow = true;
-  novaSpot.shadow.mapSize.set(1024, 1024);
+  novaSpot.shadow.mapSize.set(isMobileDevice ? 512 : 1024, isMobileDevice ? 512 : 1024);
   novaSpot.shadow.bias = -0.0006;
   roomLights.add(ceilLightA, ceilLightB, ceilLightC, winLight, amberL, amberR, novaSpot, novaSpot.target);
 }
@@ -1545,10 +1555,16 @@ let egkinVrm = null;
 let egkinRoot = null;
 let egkinBikiniVrm = null;
 let egkinBikiniRoot = null;
-let egkinBikiniLoading = null;
+
 
 const variantTexLoader = new THREE.TextureLoader();
 const variantTexCache = {};
+function releaseVariantTextures() {
+  for (const url of Object.keys(variantTexCache)) {
+    variantTexCache[url].dispose();
+    delete variantTexCache[url];
+  }
+}
 function getVariantTexture(url) {
   if (!variantTexCache[url]) {
     const tex = variantTexLoader.load(url);
@@ -1563,8 +1579,8 @@ function applyEgKinOutfitVariant(mode) {
   if (!egkinRoot) return;
   const isWhiteDenim = mode === "white_denim";
   const coralTex = isWhiteDenim ? getVariantTexture("./assets/hair_coral_pink.jpg") : null;
-  const whiteShirtTex = isWhiteDenim ? getVariantTexture("./assets/shirt_white.jpg") : null;
-  const denimShortsTex = isWhiteDenim ? getVariantTexture("./assets/shorts_denim_lightblue.jpg") : null;
+  const whiteShirtTex = isWhiteDenim ? getVariantTexture(isMobileDevice ? "./assets/shirt_white_mobile.jpg" : "./assets/shirt_white.jpg") : null;
+  const denimShortsTex = isWhiteDenim ? getVariantTexture(isMobileDevice ? "./assets/shorts_denim_lightblue_mobile.jpg" : "./assets/shorts_denim_lightblue.jpg") : null;
 
   egkinRoot.traverse((child) => {
     if (!child.isMesh) return;
@@ -1634,6 +1650,7 @@ function applyEgKinOutfitVariant(mode) {
       }
     }
   });
+  if (!isWhiteDenim) releaseVariantTextures();
 }
 let b1Root = null;
 let b1Loading = null;
@@ -1910,86 +1927,215 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   vrmObj.update(dt);
 }
 
-async function ensureNovaB1Loaded() {
-  if (b1Root) return b1Root;
-  if (b1Loading) return b1Loading;
-  b1Loading = loadGLB("./assets/nova_b1_mr.glb", "nova_b1_mr.glb").then((novaGltf) => {
-    b1Root = novaGltf.scene;
+function avatarFamily(id) {
+  if (id === "meshy_b1") return "meshy";
+  if (id === "bra_bikini") return "bikini";
+  return "base";
+}
+
+function registerAvatarGrabbables(root) {
+  root.traverse((child) => {
+    if (child.isMesh) {
+      child.userData.grabbablePropKey = "nova";
+      if (!grabbableMeshes.includes(child)) grabbableMeshes.push(child);
+    }
+  });
+}
+
+// Dispose only resources owned by this avatar. Hologram and environment
+// resources are shared across avatars and must remain alive.
+function disposeVrm(vrm, root) {
+  if (!root) return;
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+  const skeletons = new Set();
+  const removed = new Set();
+  const addMaterial = (m) => {
+    if (!m) return;
+    if (Array.isArray(m)) { m.forEach(addMaterial); return; }
+    if (m !== holoNovaMaterial) materials.add(m);
+  };
+  root.traverse((child) => {
+    removed.add(child);
+    if (child.geometry) geometries.add(child.geometry);
+    if (child.skeleton) skeletons.add(child.skeleton);
+    addMaterial(child.material);
+    addMaterial(child.userData.origMaterial);
+    if (child.userData.sourceMaterials) addMaterial(child.userData.sourceMaterials);
+  });
+  for (const m of materials) {
+    for (const value of Object.values(m)) {
+      if (value && value.isTexture) textures.add(value);
+    }
+    if (m.userData?.blackOrig?.map) textures.add(m.userData.blackOrig.map);
+    if (m.uniforms) {
+      for (const u of Object.values(m.uniforms)) {
+        if (u?.value?.isTexture) textures.add(u.value);
+      }
+    }
+  }
+  root.removeFromParent();
+  for (let i = grabbableMeshes.length - 1; i >= 0; i--) {
+    if (removed.has(grabbableMeshes[i])) grabbableMeshes.splice(i, 1);
+  }
+  for (const g of geometries) g.dispose();
+  for (const sk of skeletons) sk.dispose();
+  const bitmaps = new Set();
+  for (const t of textures) {
+    if (t === scene.environment || t === holoScanTex) continue;
+    t.dispose();
+    const img = t.image;
+    if (typeof ImageBitmap !== "undefined" && img instanceof ImageBitmap) bitmaps.add(img);
+  }
+  for (const bitmap of bitmaps) bitmap.close();
+  for (const m of materials) {
+    if (m.userData) delete m.userData.blackOrig;
+    m.dispose();
+  }
+  root.clear();
+}
+
+function disposeCurrentAvatars() {
+  disposeVrm(egkinVrm, egkinRoot);
+  disposeVrm(egkinBikiniVrm, egkinBikiniRoot);
+  if (novaMixer) {
+    novaMixer.stopAllAction();
+    if (b1Root) novaMixer.uncacheRoot(b1Root);
+  }
+  disposeVrm(null, b1Root);
+  egkinVrm = null; egkinRoot = null;
+  egkinBikiniVrm = null; egkinBikiniRoot = null;
+  b1Root = null; novaMixer = null; activeAction = null;
+  novaActions.clear();
+  releaseVariantTextures();
+}
+
+function waitForRenderFrame() {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    // XR sessions can pause window animation frames; never leave the selector locked.
+    requestAnimationFrame(finish);
+    setTimeout(finish, 100);
+  });
+}
+
+async function loadAvatarFamily(family) {
+  if (family === "meshy") {
+    const gltf = await loadGLB("./assets/" + AVATAR_FILES.meshy, AVATAR_FILES.meshy);
+    b1Root = gltf.scene;
     b1Root.traverse((child) => {
       if (child.isMesh) {
         child.userData.origMaterial = child.material;
         child.frustumCulled = false;
       }
     });
-    b1Root.visible = state.avatarId === "meshy_b1";
+    b1Root.visible = true;
     novaRoot.add(b1Root);
-
     novaMixer = new THREE.AnimationMixer(b1Root);
-    novaGltf.animations.forEach((clip) => {
-      const action = novaMixer.clipAction(clip);
-      novaActions.set(clip.name, action);
-    });
-    if (state.avatarId === "meshy_b1") {
-      if (novaActions.has(state.currentAnim)) playAnimation(state.currentAnim, true);
-      else if (novaActions.has("Idle")) playAnimation("Idle", true);
-    }
-    if (state.hologramMode) setHologramMode(true);
-    return b1Root;
-  });
-  return b1Loading;
+    gltf.animations.forEach((clip) => novaActions.set(clip.name, novaMixer.clipAction(clip)));
+    registerAvatarGrabbables(b1Root);
+    return;
+  }
+  const file = family === "bikini" ? AVATAR_FILES.bikini : AVATAR_FILES.base;
+  const gltf = await vrmLoader.loadAsync("./assets/" + file);
+  state.loadedAssets.push(file);
+  const vrm = gltf.userData.vrm;
+  const root = vrm ? vrm.scene : gltf.scene;
+  enhanceEgKinMaterials(root);
+  root.visible = true;
+  novaRoot.add(root);
+  if (family === "bikini") {
+    egkinBikiniVrm = vrm; egkinBikiniRoot = root;
+  } else {
+    egkinVrm = vrm; egkinRoot = root;
+  }
+  registerAvatarGrabbables(root);
 }
 
-async function ensureEgKinBikiniLoaded() {
-  if (egkinBikiniRoot) return egkinBikiniRoot;
-  if (egkinBikiniLoading) return egkinBikiniLoading;
-  egkinBikiniLoading = vrmLoader.loadAsync("./assets/nova_egkin_bikini_hd.vrm").then((gltf) => {
-    state.loadedAssets.push("nova_egkin_bikini_hd.vrm");
-    egkinBikiniVrm = gltf.userData.vrm;
-    egkinBikiniRoot = egkinBikiniVrm ? egkinBikiniVrm.scene : gltf.scene;
-    enhanceEgKinMaterials(egkinBikiniRoot);
-    egkinBikiniRoot.visible = state.avatarId === "bra_bikini";
-    novaRoot.add(egkinBikiniRoot);
-    updateEgKinVrm(0.5, 0.0, egkinBikiniVrm, egkinBikiniRoot);
-    if (state.hologramMode) setHologramMode(true);
-    return egkinBikiniRoot;
-  });
-  return egkinBikiniLoading;
+function applyLoadedAvatar(target) {
+  state.avatarId = target;
+  if (target === "black_outfit" || target === "white_denim") {
+    applyEgKinOutfitVariant(target);
+    updateEgKinVrm(0.1, clock.elapsedTime, egkinVrm, egkinRoot);
+  } else if (target === "bra_bikini") {
+    updateEgKinVrm(0.1, clock.elapsedTime, egkinBikiniVrm, egkinBikiniRoot);
+  } else if (target === "meshy_b1" && novaMixer) {
+    if (novaActions.has(state.currentAnim)) playAnimation(state.currentAnim, true);
+    else if (novaActions.has("Idle")) playAnimation("Idle", true);
+  }
+  setHologramMode(state.hologramMode);
+  sync2DHUD();
+  redrawCenterScreen();
 }
+
+let avatarSwitching = false;
+let avatarSwitchToken = 0;
 
 async function setAvatar(id) {
   const alias = { egkin: "black_outfit", b1: "meshy_b1" };
   const resolved = alias[id] || id;
   const valid = ["black_outfit", "white_denim", "bra_bikini", "meshy_b1"];
   const target = valid.includes(resolved) ? resolved : "black_outfit";
-  state.avatarId = target;
-
-  if (target === "meshy_b1" && !b1Root) {
-    showXRToast?.("Loading Nova — Meshy (B1 Original)...");
-    await ensureNovaB1Loaded();
-  } else if (target === "bra_bikini" && !egkinBikiniRoot) {
-    showXRToast?.("Loading Nova — Bra + Bikini (EG Kin HD)...");
-    await ensureEgKinBikiniLoaded();
+  const sel = document.getElementById("nova-avatar-select");
+  if (avatarSwitching || !novaRoot) {
+    if (sel) sel.value = state.avatarId;
+    return;
   }
 
-  if (target === "black_outfit" || target === "white_denim") {
-    applyEgKinOutfitVariant(target);
+  const family = avatarFamily(target);
+  const loaded = family === "meshy" ? b1Root : family === "bikini" ? egkinBikiniRoot : egkinRoot;
+  if (loaded) {
+    if (target !== state.avatarId) applyLoadedAvatar(target);
+    else if (sel) sel.value = target;
+    return;
   }
 
-  if (egkinRoot) egkinRoot.visible = (target === "black_outfit" || target === "white_denim");
-  if (egkinBikiniRoot) egkinBikiniRoot.visible = (target === "bra_bikini");
-  if (b1Root) b1Root.visible = (target === "meshy_b1");
-
-  if (target === "bra_bikini" && egkinBikiniVrm) {
-    updateEgKinVrm(0.1, clock.elapsedTime, egkinBikiniVrm, egkinBikiniRoot);
-  } else if ((target === "black_outfit" || target === "white_denim") && egkinVrm) {
-    updateEgKinVrm(0.1, clock.elapsedTime, egkinVrm, egkinRoot);
-  } else if (target === "meshy_b1" && novaActions.has(state.currentAnim)) {
-    playAnimation(state.currentAnim, true);
+  const previous = state.avatarId;
+  const token = ++avatarSwitchToken;
+  avatarSwitching = true;
+  if (sel) {
+    sel.disabled = true;
+    sel.value = target;
+    sel.setAttribute("aria-busy", "true");
   }
+  try {
+    const label = target === "meshy_b1" ? "Nova — Meshy (B1 Original)"
+      : target === "bra_bikini" ? "Nova — Bra + Bikini (EG Kin HD)"
+      : target === "white_denim" ? "Nova — White & Denim (EG Kin HD)"
+      : "Nova — Black Outfit (EG Kin HD)";
+    showXRToast("Loading " + label + "...", 0);
 
-  setHologramMode(state.hologramMode);
-  sync2DHUD();
-  redrawCenterScreen();
+    disposeCurrentAvatars();
+    await waitForRenderFrame();
+    await loadAvatarFamily(family);
+    if (token === avatarSwitchToken) applyLoadedAvatar(target);
+    showXRToast(label, 1200);
+  } catch (err) {
+    console.warn("Nova avatar switch failed:", err);
+    disposeCurrentAvatars();
+    await waitForRenderFrame();
+    try {
+      await loadAvatarFamily(avatarFamily(previous));
+      applyLoadedAvatar(previous);
+      showXRToast("Could not load that avatar. Previous Nova restored.", 3000);
+    } catch (restoreErr) {
+      console.warn("Could not restore previous Nova:", restoreErr);
+      showXRToast("Could not load Nova. Please try selecting an avatar again.", 3000);
+    }
+  } finally {
+    avatarSwitching = false;
+    if (sel) {
+      sel.disabled = false;
+      sel.removeAttribute("aria-busy");
+      sel.value = state.avatarId;
+    }
+  }
 }
 
 async function loadGLB(url, tag) {
@@ -2024,8 +2170,8 @@ async function initAssets() {
   faceFill.position.set(-0.55, 1.56, 0.92);
   novaRoot.add(faceFill);
 
-  const egkinGltf = await vrmLoader.loadAsync("./assets/nova_egkin_hd.vrm");
-  state.loadedAssets.push("nova_egkin_hd.vrm");
+  const egkinGltf = await vrmLoader.loadAsync("./assets/" + AVATAR_FILES.base);
+  state.loadedAssets.push(AVATAR_FILES.base);
   egkinVrm = egkinGltf.userData.vrm;
   egkinRoot = egkinVrm ? egkinVrm.scene : egkinGltf.scene;
   enhanceEgKinMaterials(egkinRoot);
@@ -2356,7 +2502,17 @@ function build2DHUD() {
 
   const avatarSel = document.getElementById("nova-avatar-select");
   if (avatarSel) {
-    avatarSel.onchange = () => setAvatar(avatarSel.value);
+    avatarSel.addEventListener("change", () => {
+      if (avatarSwitching) {
+        avatarSel.value = state.avatarId;
+        return;
+      }
+      setAvatar(avatarSel.value);
+    });
+    // Keep native iOS picker events on the select without cancelling them.
+    for (const type of ["pointerdown", "pointerup", "touchstart", "touchend"]) {
+      avatarSel.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+    }
   }
   document.querySelectorAll("[data-avatar]").forEach((el) => {
     el.onclick = () => setAvatar(el.dataset.avatar);
@@ -2390,7 +2546,7 @@ function sync2DHUD() {
     el.classList.toggle("active", el.dataset.anim === state.currentAnim);
   });
   const avatarSel = document.getElementById("nova-avatar-select");
-  if (avatarSel && avatarSel.value !== state.avatarId) {
+  if (avatarSel && !avatarSwitching && avatarSel.value !== state.avatarId) {
     avatarSel.value = state.avatarId;
   }
   document.querySelectorAll("[data-avatar]").forEach((el) => {
@@ -3777,6 +3933,41 @@ window.__NOVA_MR__ = {
   setAvatar,
   get nova() { return novaRoot; },
   get egkinVrm() { return egkinVrm; },
+  get avatarDebug() {
+    return {
+      isIOS, isMobileDevice, isQuestBrowser,
+      pixelRatio: renderer.getPixelRatio(),
+      shadows: renderer.shadowMap.enabled,
+      switching: avatarSwitching,
+      memory: { ...renderer.info.memory },
+      resident: [
+        ...(egkinRoot ? ["base"] : []),
+        ...(egkinBikiniRoot ? ["bikini"] : []),
+        ...(b1Root ? ["meshy"] : []),
+      ],
+      activeAvatar: (() => {
+        const root = egkinRoot || egkinBikiniRoot || b1Root;
+        const vrm = egkinVrm || egkinBikiniVrm;
+        const materials = {};
+        let meshes = 0, grabbable = 0;
+        root?.traverse((c) => {
+          if (!c.isMesh) return;
+          meshes++;
+          if (grabbableMeshes.includes(c)) grabbable++;
+          const ms = Array.isArray(c.userData.origMaterial) ? c.userData.origMaterial : [c.userData.origMaterial];
+          for (const m of ms) if (m) materials[m.name] = {
+            image: m.map?.image ? [m.map.image.width, m.map.image.height] : null,
+            src: m.map?.image?.currentSrc || m.map?.image?.src || m.map?.name || "",
+          };
+        });
+        return {
+          meshes, grabbable, materials,
+          humanBones: vrm ? Object.keys(vrm.humanoid.humanBones).length : 0,
+          expressions: vrm?.expressionManager ? Object.keys(vrm.expressionManager.expressionMap || {}).length : 0,
+        };
+      })(),
+    };
+  },
   setCameraView(pos, target) {
     camera.position.set(...pos);
     controls.target.set(...target);
