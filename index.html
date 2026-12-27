@@ -632,6 +632,12 @@
     #monitor-present .chip:disabled { opacity: 0.4; cursor: default; }
     #monitor-present .monitor-primary { background: rgba(34, 230, 255, 0.20); border-color: rgba(34, 230, 255, 0.7); color: #fff; padding: 9px 8px; }
     #monitor-present .monitor-wide { display: block; width: 100%; }
+    .monitor-feed-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 0 6px; }
+    .monitor-feed-status { font-size: 11px; letter-spacing: 0.04em; color: #9ccde2; display: inline-flex; align-items: center; gap: 6px; }
+    .monitor-feed-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #8aa4b5; display: inline-block; }
+    .monitor-feed-status[data-mode="live"] { color: #62f0b5; }
+    .monitor-feed-status[data-mode="live"]::before { background: #62f0b5; box-shadow: 0 0 6px rgba(98, 240, 181, 0.8); }
+    .monitor-feed-row .chip { padding: 4px 10px; font-size: 11px; }
     #monitor-custom-form { margin-top: 10px; }
     .monitor-label { display: block; margin: 6px 0 4px; font-size: 11px; color: var(--muted); }
     #monitor-present input[type="text"], #monitor-present textarea {
@@ -829,6 +835,10 @@
         <button type="button" class="chip" data-monitor-preset="kpi" aria-pressed="false">KPI Analytics</button>
         <button type="button" class="chip" data-monitor-preset="roadmap" aria-pressed="false">Roadmap</button>
         <button type="button" class="chip" data-monitor-preset="live" aria-pressed="false">Live Status</button>
+      </div>
+      <div class="monitor-feed-row">
+        <span class="monitor-feed-status" id="monitor-feed-status" data-mode="demo" role="status" aria-live="polite">Demo</span>
+        <button type="button" class="chip" id="btn-monitor-refresh">Refresh Data</button>
       </div>
       <button type="button" class="chip monitor-wide" id="btn-monitor-present">Monitor (Present)</button>
       <form id="monitor-custom-form">

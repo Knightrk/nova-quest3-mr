@@ -10,6 +10,30 @@ import { VRMLoaderPlugin } from "@pixiv/three-vrm";
 const isQuestBrowser = /OculusBrowser|Quest/i.test(navigator.userAgent);
 const isIOS = !isQuestBrowser && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 const isMobileDevice = !isQuestBrowser && (isIOS || /Android|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 768);
+// Desktop HD VRMs exceed Cloudflare Pages' 25 MiB per-file limit, so the portal copy
+// (/quest3-mr/ on *.pages.dev) ships without them and streams them from the public
+// GitHub Pages mirror instead. Everywhere else the local file is used when present.
+const HD_AVATAR_REMOTE_BASE = "https://knightrk.github.io/nova-quest3-mr/assets/";
+const hdAvatarUrlCache = new Map();
+async function resolveAvatarUrl(file) {
+  const local = "./assets/" + file;
+  if (!/_hd\.vrm$/i.test(file)) return local;
+  if (hdAvatarUrlCache.has(file)) return hdAvatarUrlCache.get(file);
+  let url = local;
+  const onCloudflarePages = /\.pages\.dev$/i.test(window.location.hostname);
+  if (onCloudflarePages) url = HD_AVATAR_REMOTE_BASE + file;
+  else {
+    try {
+      const res = await fetch(local, { method: "HEAD", cache: "no-store" });
+      const type = (res.headers.get("content-type") || "").toLowerCase();
+      if (!res.ok || type.includes("text/html")) url = HD_AVATAR_REMOTE_BASE + file;
+    } catch {
+      url = HD_AVATAR_REMOTE_BASE + file;
+    }
+  }
+  hdAvatarUrlCache.set(file, url);
+  return url;
+}
 const AVATAR_FILES = {
   base: isMobileDevice ? "nova_egkin_mobile.vrm" : "nova_egkin_hd.vrm",
   bikini: isMobileDevice ? "nova_egkin_bikini_mobile.vrm" : "nova_egkin_bikini_hd.vrm",
@@ -3534,7 +3558,7 @@ async function loadAvatarFamily(family) {
     return;
   }
   const file = family === "bikini" ? AVATAR_FILES.bikini : AVATAR_FILES.base;
-  const gltf = await vrmLoader.loadAsync("./assets/" + file);
+  const gltf = await vrmLoader.loadAsync(await resolveAvatarUrl(file));
   state.loadedAssets.push(file);
   const vrm = gltf.userData.vrm;
   const root = vrm ? vrm.scene : gltf.scene;
@@ -3670,7 +3694,7 @@ async function initAssets() {
   registerLighting(faceFill, "fill", "fill");
   applyLighting();
 
-  const egkinGltf = await vrmLoader.loadAsync("./assets/" + AVATAR_FILES.base);
+  const egkinGltf = await vrmLoader.loadAsync(await resolveAvatarUrl(AVATAR_FILES.base));
   state.loadedAssets.push(AVATAR_FILES.base);
   egkinVrm = egkinGltf.userData.vrm;
   egkinRoot = egkinVrm ? egkinVrm.scene : egkinGltf.scene;
@@ -7454,7 +7478,7 @@ function monDraw() {
     } else {
       monDrawText(monitor.imageStatus || "Loading image…", 640, 415, 26, "#b8d9e9", 500, 1100, "center");
     }
-  } else if (d.preset === "live" && live) {
+  } else if (d.preset === "live" && live && !d.portalFeed) {
     monPanel(42, 166, 1196, 166, true);
     monDrawText(live.time, 70, 270, 88, "#ffffff", 700, 650);
     monDrawText("IST  |  UTC +05:30", 72, 307, 20, "#55eaff", 700, 500);
@@ -7475,7 +7499,7 @@ function monDraw() {
       const lines = monWrap(value, 344, 29, 700, 2);
       lines.forEach((line, j) => monDrawText(line, x + 22, y + 83 + j * 33, 29, "#ffffff", 700, 344));
     });
-  } else if (d.preset === "roadmap") {
+  } else if (d.preset === "roadmap" && !d.portalFeed) {
     d.progress.forEach((p, i) => {
       const y = 168 + i * 112;
       monPanel(42, y, 1196, 98);
@@ -7667,7 +7691,9 @@ function monSetPreset(id) {
   const key = monResolvePreset(id);
   if (!key) return false;
   monMessage("");
-  return monApply(monPresetData(key));
+  monitorFeed.override = false;
+  const liveSlide = monitorFeed.mode === "live" ? monitorFeed.slides[key] : null;
+  return monApply(liveSlide || monPresetData(key));
 }
 
 function monParseCustom(title, text) {
@@ -8268,6 +8294,129 @@ function monMeshyGesture() {
   navMeshyAim("LeftForeArm", "LeftHand", new THREE.Vector3(0.85, 0.05, 0.30), w);
 }
 
+// ---------- Live Portal monitor feed (GET /api/onyx-mr-monitor) ----------
+// Same-origin, read-only. Probes once on startup; on HTTP 200 with JSON { ok: true }
+// the four preset slides switch to Live Portal data and refresh every 30 s.
+// On 404/401/403/network errors or non-JSON responses (e.g. GitHub Pages) it stops
+// silently and the built-in demo slides stay in place. window.NOVA_MONITOR.setData
+// and NOVA_MONITOR_DATA postMessage remain overrides until a preset is chosen again.
+const MONITOR_FEED_CHANNELS = ["briefing", "kpi", "roadmap", "live"];
+const MONITOR_FEED_INTERVAL_MS = 30000;
+const monitorFeed = {
+  mode: "demo", slides: {}, timer: null, inflight: null, stopped: false,
+  override: false, generatedAt: "", degraded: false, sources: {}, polls: 0, lastError: "",
+};
+
+function monFeedSyncUI() {
+  const live = monitorFeed.mode === "live";
+  const el = monEl("monitor-feed-status");
+  if (el) {
+    let label = live ? "Live Portal" : "Demo";
+    if (live && monitorFeed.generatedAt) {
+      const t = new Date(monitorFeed.generatedAt);
+      if (!Number.isNaN(t.getTime())) {
+        try {
+          label += " · " + new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(t) + " IST";
+        } catch { /* keep plain label */ }
+      }
+    }
+    if (live && monitorFeed.degraded) label += " · partial";
+    if (el.textContent !== label) el.textContent = label;
+    el.dataset.mode = live ? "live" : "demo";
+  }
+}
+
+function monFeedHostCanServeApi() {
+  // GitHub Pages (and file://) never serve /api/*, and browsers log each HTTP 404 to the
+  // console, so auto-polling is skipped there. Portal origins (*.pages.dev, localhost,
+  // 127.0.0.1, custom domains) probe once on startup.
+  if (!/^https?:$/.test(window.location.protocol)) return false;
+  const host = window.location.hostname.toLowerCase();
+  return !(host === "github.io" || host.endsWith(".github.io"));
+}
+
+function monFeedStopTimer() {
+  if (monitorFeed.timer) { clearInterval(monitorFeed.timer); monitorFeed.timer = null; }
+}
+
+function monFeedApplyPayload(json) {
+  const next = {};
+  for (const ch of MONITOR_FEED_CHANNELS) {
+    if (!monObj(json[ch])) continue;
+    const d = monNormalize(json[ch]);
+    if (!d) continue;
+    d.preset = ch;
+    d.portalFeed = true;
+    d.progress = [];
+    next[ch] = d;
+  }
+  if (!Object.keys(next).length) return false;
+  monitorFeed.slides = { ...monitorFeed.slides, ...next };
+  monitorFeed.mode = "live";
+  monitorFeed.generatedAt = typeof json.generatedAt === "string" ? json.generatedAt : "";
+  monitorFeed.degraded = json.degraded === true;
+  monitorFeed.sources = monObj(json.sources) ? json.sources : {};
+  monFeedSyncUI();
+  const current = monitor.data?.preset;
+  if (!monitorFeed.override && MONITOR_FEED_CHANNELS.includes(current) && monitorFeed.slides[current]) {
+    const slide = monitorFeed.slides[current];
+    if (slide.imageUrl && monitor.data?.imageUrl === slide.imageUrl && monitor.image) {
+      monitor.data = slide;
+      monDraw();
+      monSyncUI();
+    } else {
+      monApply(slide, null, { show: false, passive: true });
+    }
+  }
+  return true;
+}
+
+async function monFeedPoll(manual = false) {
+  if (monitorFeed.inflight) return monitorFeed.inflight;
+  if (monitorFeed.stopped && !manual) return false;
+  const run = (async () => {
+    const btn = monEl("btn-monitor-refresh");
+    if (btn && manual) btn.disabled = true;
+    try {
+      const res = await fetch(new URL("/api/onyx-mr-monitor", window.location.origin).href, {
+        credentials: "same-origin", cache: "no-store", redirect: "manual",
+        headers: { Accept: "application/json" },
+      });
+      monitorFeed.polls++;
+      const type = (res.headers.get("content-type") || "").toLowerCase();
+      if (res.status !== 200 || (type && !type.includes("json"))) {
+        monitorFeed.lastError = "http " + res.status;
+        if (monitorFeed.mode !== "live") { monitorFeed.stopped = true; monFeedStopTimer(); }
+        if (manual) monMessage(monitorFeed.mode === "live" ? "Live portal data is unavailable right now." : "Live portal feed not available here. Showing demo slides.");
+        return false;
+      }
+      let json = null;
+      try { json = JSON.parse(await res.text()); } catch { json = null; }
+      if (!monObj(json) || json.ok !== true || !monFeedApplyPayload(json)) {
+        monitorFeed.lastError = "invalid payload";
+        if (monitorFeed.mode !== "live") { monitorFeed.stopped = true; monFeedStopTimer(); }
+        if (manual) monMessage(monitorFeed.mode === "live" ? "Live portal data is unavailable right now." : "Live portal feed not available here. Showing demo slides.");
+        return false;
+      }
+      monitorFeed.lastError = "";
+      monitorFeed.stopped = false;
+      if (!monitorFeed.timer) monitorFeed.timer = setInterval(() => { monFeedPoll(false); }, MONITOR_FEED_INTERVAL_MS);
+      if (manual) monMessage("Monitor data refreshed from the live portal.");
+      return true;
+    } catch {
+      monitorFeed.lastError = "network";
+      if (monitorFeed.mode !== "live") { monitorFeed.stopped = true; monFeedStopTimer(); }
+      if (manual) monMessage("Live portal feed not available here. Showing demo slides.");
+      return false;
+    } finally {
+      if (btn) btn.disabled = false;
+      monitorFeed.inflight = null;
+    }
+  })();
+  monitorFeed.inflight = run;
+  return run;
+}
+
 /*
  * Soniya / ONYX-NOVA web portal bridge
  * -----------------------------------
@@ -8328,6 +8477,7 @@ function monSetData(payload, source = "custom") {
       return false;
     }
     monMessage("");
+    monitorFeed.override = true;
     return monApply(d, null, { explainNow: payload.explainNow === true, passive: source === "portal" });
   } catch {
     monMessage("The monitor data could not be read.", true);
@@ -8340,6 +8490,12 @@ window.NOVA_MONITOR = Object.freeze({
   setPreset: (id) => monSetPreset(id),
   explain: () => monExplain(),
   stop: () => monStop(),
+  refresh: () => monFeedPoll(true),
+  getFeedState: () => ({
+    mode: monitorFeed.mode, stopped: monitorFeed.stopped, override: monitorFeed.override,
+    generatedAt: monitorFeed.generatedAt, degraded: monitorFeed.degraded, polls: monitorFeed.polls,
+    channels: Object.keys(monitorFeed.slides),
+  }),
   getData: () => monitor.data ? JSON.parse(JSON.stringify({
     ...monitor.data,
     visible: holoMonitor.visible,
@@ -8395,6 +8551,7 @@ window.addEventListener("message", (event) => {
       return;
     }
     monMessage("");
+    monitorFeed.override = true;
     monApply(monParseCustom(title, text));
   });
   monEl("btn-monitor-upload").addEventListener("click", () => monEl("monitor-file").click());
@@ -8410,6 +8567,10 @@ window.addEventListener("message", (event) => {
     handleUV: () => false,
   };
   monApply(monPresetData("briefing"), null, { show: false });
+  monFeedSyncUI();
+  monEl("btn-monitor-refresh")?.addEventListener("click", () => { monFeedPoll(true); });
+  // Auto-poll everywhere except GitHub Pages and file:// (see monFeedHostCanServeApi).
+  if (monFeedHostCanServeApi()) monFeedPoll(false);
   const tickClock = () => {
     if (monitor.data?.preset === "live" && holoMonitor.visible) monDraw();
     setTimeout(tickClock, 1000 - (Date.now() % 1000) + 5);
