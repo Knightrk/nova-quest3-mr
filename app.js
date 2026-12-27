@@ -1136,6 +1136,7 @@ function updateWallBeams() {
 buildOutsideCity();
 
 // Room shell visibility: ON by default in desktop/phone preview, OFF automatically in Quest 3 passthrough.
+let lightingReady = false;
 state.roomWalls = true;
 function applyRoomWalls() {
   virtualRoomGroup.visible = state.roomWalls;
@@ -1146,6 +1147,7 @@ function applyRoomWalls() {
   }
   hemiLight.intensity = state.roomWalls ? 0.55 : 0.75;
   keyLight.intensity = state.roomWalls ? 0.35 : 1.85;
+  if (lightingReady) applyLighting();
   updateWallBeams();
 }
 applyRoomWalls();
@@ -3244,6 +3246,9 @@ async function initAssets() {
   const faceFill = new THREE.PointLight(0xcfe4ff, 0.14, 2.6, 2.0);
   faceFill.position.set(-0.55, 1.56, 0.92);
   novaRoot.add(faceFill);
+  registerLighting(faceKey, "key", "key");
+  registerLighting(faceFill, "fill", "fill");
+  applyLighting();
 
   const egkinGltf = await vrmLoader.loadAsync("./assets/" + AVATAR_FILES.base);
   state.loadedAssets.push(AVATAR_FILES.base);
@@ -3801,6 +3806,254 @@ btnEnterXR.onclick = async () => {
   }
 };
 
+
+// ---------- Room Lights controls ----------
+const LIGHTS_STORAGE_KEY = "nova_mr_lights_v1";
+const lightingRoomGroup = virtualRoomGroup.getObjectByName("roomLights");
+const lightingRoomChildren = lightingRoomGroup.children;
+const [ceilLightA, ceilLightB, ceilLightC, winLight, amberL, amberR, novaSpot] = lightingRoomChildren;
+const lightingDefaults = (() => {
+  const dx = novaSpot.position.x - novaSpot.target.position.x;
+  const dz = novaSpot.position.z - novaSpot.target.position.z;
+  return Object.freeze({
+    preset: "studio", custom: false,
+    brightness: renderer.toneMappingExposure,
+    key: novaSpot.intensity,
+    fill: 100, ambient: 100,
+    angle: THREE.MathUtils.radToDeg(Math.atan2(dx, dz)),
+    height: novaSpot.position.y,
+    distance: Math.hypot(dx, dz),
+  });
+})();
+const lightingLimits = {
+  brightness: [0.4, 1.6], key: [0, 12], fill: [0, 200], ambient: [0, 200],
+  angle: [-180, 180], height: [0.6, 4], distance: [0.8, 4.5],
+};
+const lightingPresets = {
+  studio: { label: "Studio", brightness: 0.96, key: 4.8, fill: 100, ambient: 100 },
+  warm: {
+    label: "Warm", brightness: 1.0, key: 5.4, fill: 110, ambient: 105,
+    colors: { key: 0xffb875, rim: 0xffd2a0, fill: 0xffc58f, hemi: 0xffdfbf, ground: 0x302016, ceiling: 0xffc58a, ceilingAlt: 0xffb36b, accent: 0xffa64d, accentAlt: 0xffcf8a },
+  },
+  cyber: {
+    label: "Cyber", brightness: 1.02, key: 7.2, fill: 145, ambient: 100,
+    colors: { key: 0x16e6ff, rim: 0xff24d4, fill: 0xff36c8, hemi: 0x716bff, ground: 0x260b42, ceiling: 0x00cfff, ceilingAlt: 0xff20c8, accent: 0x00e5ff, accentAlt: 0xff24d4 },
+  },
+  sunset: {
+    label: "Sunset", brightness: 1.0, key: 6.2, fill: 135, ambient: 100,
+    colors: { key: 0xff9848, rim: 0x9b6bff, fill: 0x9b6bff, hemi: 0xffb18c, ground: 0x30204f, ceiling: 0xffa05c, ceilingAlt: 0x9d78ff, accent: 0xff8c42, accentAlt: 0xa77bff },
+  },
+};
+let lightingState = { ...lightingDefaults };
+const lightingCurrentPos = {
+  angle: lightingDefaults.angle,
+  height: lightingDefaults.height,
+  distance: lightingDefaults.distance,
+};
+const originalSpotPosition = novaSpot.position.clone();
+const originalSpotTarget = novaSpot.target.position.clone();
+const originalDirectionalPosition = keyLight.position.clone();
+const originalNovaPosition = new THREE.Vector3(0, 0.16, -2.52);
+const lightingEntries = [];
+function registerLighting(object, group, role, property = "intensity") {
+  lightingEntries.push({
+    object, group, role, property,
+    intensity: object[property],
+    color: object.color ? object.color.clone() : null,
+    groundColor: object.groundColor ? object.groundColor.clone() : null,
+  });
+}
+registerLighting(novaSpot, "key", "key");
+registerLighting(keyLight, "key", "key");
+registerLighting(rimLight, "fill", "rim");
+registerLighting(hemiLight, "ambient", "hemi");
+registerLighting(deskGlow, "fill", "accent");
+registerLighting(ceilLightA, "ambient", "ceiling");
+registerLighting(ceilLightB, "ambient", "ceilingAlt");
+registerLighting(ceilLightC, "ambient", "ceiling");
+registerLighting(winLight, "fill", "fill");
+registerLighting(amberL, "fill", "accent");
+registerLighting(amberR, "fill", "accentAlt");
+const lightingMaterials = [
+  [amberLedMat, "accent"], [cyanLedMat, "accentAlt"], [warmWhiteLedMat, "ceiling"], [ceilPanelMat, "ceiling"],
+].map(([material, role]) => ({ material, role, color: material.color.clone() }));
+const originalEnvironmentIntensity = scene.environmentIntensity;
+
+function lightingHasDefaultPosition(s) {
+  return s.angle === lightingDefaults.angle && s.height === lightingDefaults.height && s.distance === lightingDefaults.distance;
+}
+function formatLightingValue(name, value) {
+  if (name === "fill" || name === "ambient") return Math.round(value) + "%";
+  if (name === "angle") return Math.round(value) + "°";
+  if (name === "height" || name === "distance") return value.toFixed(2) + "m";
+  return value.toFixed(2);
+}
+function syncLightingUI() {
+  for (const name of Object.keys(lightingLimits)) {
+    const input = document.getElementById("light-" + name);
+    input.value = String(lightingState[name]);
+    document.getElementById("light-" + name + "-val").textContent = formatLightingValue(name, lightingState[name]);
+    input.setAttribute("aria-valuetext", formatLightingValue(name, lightingState[name]));
+  }
+  const label = lightingPresets[lightingState.preset].label;
+  document.getElementById("room-lights-mode").textContent = lightingState.custom ? label + " · Custom" : label;
+  document.querySelectorAll("[data-light-preset]").forEach((btn) => {
+    const active = !lightingState.custom && btn.dataset.lightPreset === lightingState.preset;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+function applyLighting() {
+  const preset = lightingPresets[lightingState.preset];
+  const colors = preset.colors;
+  renderer.toneMappingExposure = lightingState.brightness;
+  for (const entry of lightingEntries) {
+    const { object, group, role, property } = entry;
+    let base = entry.intensity;
+    if (object === hemiLight) base = state.roomWalls ? 0.55 : 0.75;
+    if (object === keyLight) base = state.roomWalls ? 0.35 : 1.85;
+    const multiplier = group === "key" ? lightingState.key / lightingDefaults.key
+      : group === "fill" ? lightingState.fill / 100 : lightingState.ambient / 100;
+    object[property] = object === novaSpot ? lightingState.key : base * multiplier;
+    if (colors && colors[role] !== undefined) {
+      object.color.setHex(colors[role]);
+      if (object.groundColor) object.groundColor.setHex(colors.ground);
+    } else {
+      object.color.copy(entry.color);
+      if (object.groundColor) object.groundColor.copy(entry.groundColor);
+    }
+  }
+  scene.environmentIntensity = originalEnvironmentIntensity * lightingState.ambient / 100;
+  for (const entry of lightingMaterials) {
+    if (colors) {
+      const brightness = Math.max(entry.color.r, entry.color.g, entry.color.b);
+      entry.material.color.setHex(colors[entry.role]).multiplyScalar(brightness);
+    } else {
+      entry.material.color.copy(entry.color);
+    }
+  }
+}
+function saveLighting() {
+  try { localStorage.setItem(LIGHTS_STORAGE_KEY, JSON.stringify(lightingState)); }
+  catch (err) { /* Lighting remains usable when browser storage is unavailable. */ }
+}
+function loadLighting() {
+  try {
+    const raw = localStorage.getItem(LIGHTS_STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
+    const next = { ...lightingDefaults };
+    if (typeof saved.preset === "string" && Object.prototype.hasOwnProperty.call(lightingPresets, saved.preset)) next.preset = saved.preset;
+    next.custom = saved.custom === true;
+    for (const [name, [min, max]] of Object.entries(lightingLimits)) {
+      if (typeof saved[name] === "number" && Number.isFinite(saved[name])) {
+        next[name] = THREE.MathUtils.clamp(saved[name], min, max);
+      }
+    }
+    lightingState = next;
+  } catch (err) {
+    lightingState = { ...lightingDefaults };
+  }
+}
+function updateLightingPosition(dt, immediate = false) {
+  const p = lightingCurrentPos;
+  if (immediate) {
+    p.angle = lightingState.angle;
+    p.height = lightingState.height;
+    p.distance = lightingState.distance;
+  } else {
+    const alpha = 1 - Math.exp(-12 * Math.max(0, dt));
+    let delta = lightingState.angle - p.angle;
+    if (delta > 180) delta -= 360;
+    if (delta < -180) delta += 360;
+    p.angle += delta * alpha;
+    if (p.angle > 180) p.angle -= 360;
+    if (p.angle < -180) p.angle += 360;
+    p.height += (lightingState.height - p.height) * alpha;
+    p.distance += (lightingState.distance - p.distance) * alpha;
+    let remaining = Math.abs(lightingState.angle - p.angle);
+    remaining = Math.min(remaining, 360 - remaining);
+    if (remaining < 0.01 && Math.abs(lightingState.height - p.height) < 0.0001 && Math.abs(lightingState.distance - p.distance) < 0.0001) {
+      p.angle = lightingState.angle;
+      p.height = lightingState.height;
+      p.distance = lightingState.distance;
+    }
+  }
+  const offsetX = novaRoot ? novaRoot.position.x - originalNovaPosition.x : 0;
+  const offsetY = novaRoot ? novaRoot.position.y - originalNovaPosition.y : 0;
+  const offsetZ = novaRoot ? novaRoot.position.z - originalNovaPosition.z : 0;
+  novaSpot.target.position.set(originalSpotTarget.x + offsetX, originalSpotTarget.y + offsetY, originalSpotTarget.z + offsetZ);
+  if (lightingHasDefaultPosition(p)) {
+    novaSpot.position.set(originalSpotPosition.x + offsetX, originalSpotPosition.y + offsetY, originalSpotPosition.z + offsetZ);
+  } else {
+    const a = THREE.MathUtils.degToRad(p.angle);
+    novaSpot.position.set(
+      novaSpot.target.position.x + Math.sin(a) * p.distance,
+      p.height,
+      novaSpot.target.position.z + Math.cos(a) * p.distance
+    );
+  }
+  // Apply the same relative movement to the directional key light used in passthrough.
+  if (lightingHasDefaultPosition(p)) {
+    keyLight.position.copy(originalDirectionalPosition);
+  } else {
+    const delta = THREE.MathUtils.degToRad(p.angle - lightingDefaults.angle);
+    const x = originalDirectionalPosition.x, z = originalDirectionalPosition.z;
+    const scale = p.distance / lightingDefaults.distance;
+    keyLight.position.set(
+      (x * Math.cos(delta) + z * Math.sin(delta)) * scale,
+      Math.max(0.6, originalDirectionalPosition.y + p.height - lightingDefaults.height),
+      (z * Math.cos(delta) - x * Math.sin(delta)) * scale
+    );
+  }
+}
+
+
+loadLighting();
+applyLighting();
+updateLightingPosition(0, true);
+syncLightingUI();
+
+document.querySelectorAll("[data-light-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const name = btn.dataset.lightPreset;
+    const p = lightingPresets[name];
+    lightingState = {
+      ...lightingState, preset: name, custom: false,
+      brightness: p.brightness, key: p.key, fill: p.fill, ambient: p.ambient,
+    };
+    applyLighting();
+    syncLightingUI();
+    saveLighting();
+  });
+});
+document.querySelectorAll("#room-lights [data-light]").forEach((input) => {
+  const change = () => {
+    const name = input.dataset.light;
+    const value = Number(input.value);
+    if (!Number.isFinite(value)) return;
+    const [min, max] = lightingLimits[name];
+    lightingState[name] = THREE.MathUtils.clamp(value, min, max);
+    if (["brightness", "key", "fill", "ambient"].includes(name)) lightingState.custom = true;
+    applyLighting();
+    syncLightingUI();
+    saveLighting();
+  };
+  input.addEventListener("input", change);
+  input.addEventListener("change", change);
+});
+document.getElementById("btn-reset-lights").addEventListener("click", () => {
+  lightingState = { ...lightingDefaults };
+  try { localStorage.removeItem(LIGHTS_STORAGE_KEY); } catch (err) { /* Storage may be unavailable. */ }
+  applyLighting();
+  updateLightingPosition(0, true);
+  syncLightingUI();
+});
+
+lightingReady = true;
+let lightingLastFrame = 0;
+
 // ---------- Animation Loop ----------
 const clock = new THREE.Clock();
 let frameCount = 0;
@@ -3870,6 +4123,9 @@ renderer.setAnimationLoop(() => {
   }
 
   updateXRInteractions(dt);
+  const lightingNow = performance.now();
+  updateLightingPosition(lightingLastFrame ? Math.min((lightingNow - lightingLastFrame) / 1000, 1) : dt);
+  lightingLastFrame = lightingNow;
 
   if (!state.inXR) {
     controls.update();
@@ -4976,6 +5232,19 @@ function updateXRInteractions(dt) {
 
 // Debug / verification handle
 window.__NOVA_MR__ = {
+  get lighting() {
+    const lights = [];
+    scene.traverse((o) => {
+      if (o.isLight) lights.push({
+        type: o.type, name: o.name, intensity: o.intensity,
+        color: o.color.getHexString(),
+        groundColor: o.groundColor ? o.groundColor.getHexString() : null,
+        position: o.position.toArray(),
+        target: o.target ? o.target.position.toArray() : null,
+      });
+    });
+    return { settings: { ...lightingState }, exposure: renderer.toneMappingExposure, environmentIntensity: scene.environmentIntensity, lights };
+  },
   state,
   playAnimation,
   setHologramMode,

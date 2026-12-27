@@ -413,6 +413,88 @@
     .audio-row .vol-val { min-width: 34px; text-align: right; color: var(--text); }
     .voice-hint { font-size: 11px; color: var(--muted); line-height: 1.4; margin-top: 6px; }
 
+
+    /* Room Lights */
+    #room-lights {
+      margin: 10px 0 4px;
+      border: 1px solid rgba(34, 230, 255, 0.25);
+      border-radius: 10px;
+      background: rgba(8, 18, 34, 0.48);
+      padding: 0 10px;
+    }
+    #room-lights > summary {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 0;
+      cursor: pointer;
+      list-style: none;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    #room-lights > summary::-webkit-details-marker { display: none; }
+    #room-lights > summary::before { content: "▸"; font-size: 11px; }
+    #room-lights[open] > summary::before { content: "▾"; }
+    #room-lights-mode {
+      margin-left: auto;
+      color: var(--muted);
+      font-weight: 500;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+    .light-presets {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+      margin-bottom: 8px;
+    }
+    .light-presets .chip { text-align: center; padding: 6px 2px; border-radius: 999px; }
+    .light-group-title {
+      margin: 7px 0 3px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .light-row {
+      display: grid;
+      grid-template-columns: 68px minmax(0, 1fr) 48px;
+      align-items: center;
+      gap: 8px;
+      min-height: 26px;
+      font-size: 11px;
+      color: var(--text);
+    }
+    .light-row input[type="range"] {
+      width: 100%;
+      min-width: 0;
+      margin: 0;
+      height: 22px;
+      accent-color: var(--cyan);
+      cursor: pointer;
+      touch-action: pan-y;
+    }
+    .light-row output {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: var(--cyan);
+      white-space: nowrap;
+    }
+    #btn-reset-lights { width: 100%; margin: 8px 0 10px; padding: 6px 10px; }
+    #room-lights :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    @media (max-width: 768px) {
+      #room-lights > summary { padding: 11px 0; }
+      .light-row { min-height: 34px; font-size: 12px; grid-template-columns: 72px minmax(0, 1fr) 50px; }
+      .light-row input[type="range"] { height: 30px; }
+      .light-presets .chip { padding: 9px 2px; }
+      #btn-reset-lights { padding: 9px 10px; }
+      #hud-panel { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scroll-behavior: smooth; }
+    }
+
     @media (max-width: 768px) {
       #top-bar {
         top: max(8px, env(safe-area-inset-top));
@@ -511,6 +593,54 @@
         <option value="meshy_b1">Nova — Meshy (B1 Original)</option>
       </select>
     </div>
+
+    <details id="room-lights">
+      <summary>Room Lights <span id="room-lights-mode">Studio</span></summary>
+      <div class="light-presets" role="group" aria-label="Lighting mood presets">
+        <button type="button" class="chip active" data-light-preset="studio" aria-pressed="true">Studio</button>
+        <button type="button" class="chip" data-light-preset="warm" aria-pressed="false">Warm</button>
+        <button type="button" class="chip" data-light-preset="cyber" aria-pressed="false">Cyber</button>
+        <button type="button" class="chip" data-light-preset="sunset" aria-pressed="false">Sunset</button>
+      </div>
+      <div class="light-group-title">Intensity</div>
+        <div class="light-row">
+          <label for="light-brightness">Brightness</label>
+          <input type="range" id="light-brightness" data-light="brightness" min="0.4" max="1.6" step="0.01" value="0.96" />
+          <output id="light-brightness-val" for="light-brightness">0.96</output>
+        </div>
+        <div class="light-row">
+          <label for="light-key">Key Light</label>
+          <input type="range" id="light-key" data-light="key" min="0" max="12" step="0.1" value="4.8" />
+          <output id="light-key-val" for="light-key">4.80</output>
+        </div>
+        <div class="light-row">
+          <label for="light-fill">Fill / Rim</label>
+          <input type="range" id="light-fill" data-light="fill" min="0" max="200" step="1" value="100" />
+          <output id="light-fill-val" for="light-fill">100%</output>
+        </div>
+        <div class="light-row">
+          <label for="light-ambient">Ambient</label>
+          <input type="range" id="light-ambient" data-light="ambient" min="0" max="200" step="1" value="100" />
+          <output id="light-ambient-val" for="light-ambient">100%</output>
+        </div>
+      <div class="light-group-title">Key Light Position</div>
+        <div class="light-row">
+          <label for="light-angle">Angle</label>
+          <input type="range" id="light-angle" data-light="angle" min="-180" max="180" step="1" value="-37" />
+          <output id="light-angle-val" for="light-angle">−37°</output>
+        </div>
+        <div class="light-row">
+          <label for="light-height">Height</label>
+          <input type="range" id="light-height" data-light="height" min="0.6" max="4" step="0.01" value="3.08" />
+          <output id="light-height-val" for="light-height">3.08m</output>
+        </div>
+        <div class="light-row">
+          <label for="light-distance">Distance</label>
+          <input type="range" id="light-distance" data-light="distance" min="0.8" max="4.5" step="0.01" value="1.16" />
+          <output id="light-distance-val" for="light-distance">1.16m</output>
+        </div>
+      <button type="button" class="btn" id="btn-reset-lights">Reset Lights</button>
+    </details>
 
     <div class="section-title">Nova Animations (<span id="anim-count">0</span>)</div>
     <div class="chip-grid" id="anim-grid"></div>
