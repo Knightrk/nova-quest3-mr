@@ -155,7 +155,7 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 controls.maxPolarAngle = Math.PI * 0.62;
 controls.minDistance = 0.6;
-controls.maxDistance = 8.5;
+controls.maxDistance = 16; // allow orbiting inside the attached lounge while the target is nearby
 controls.update();
 
 // ---------- Lights ----------
@@ -5333,8 +5333,9 @@ function navCalibrateVrm(vrm, root, f) {
 }
 
 function navClamp(p, margin = 0.30) {
-  p.x = THREE.MathUtils.clamp(p.x, -ROOM.halfW + margin, ROOM.halfW - margin);
-  p.z = THREE.MathUtils.clamp(p.z, ROOM.zBack + margin, ROOM.zFront - margin);
+  // Walkable area = main room + doorway + attached lounge (see loungeNavConstrain).
+  const [x, z] = loungeNavConstrain(p.x, p.z, margin);
+  p.x = x; p.z = z;
   return p;
 }
 
@@ -5355,12 +5356,21 @@ function navObstacles() {
   if (holoMonitor.visible) {
     list.push({ key: "holoMonitor", box: monitorObstacleBox, inv: navMatrix(holoMonitor).invert(), scale: 1 });
   }
+  if (typeof loungePropNodes !== "undefined") {
+    for (const key of LOUNGE_NAV_OBSTACLES) {
+      const node = loungePropNodes[key];
+      if (!node || !isChainVisible(node)) continue;
+      const box = navLocalBounds(node);
+      if (box.isEmpty()) continue;
+      const m = navMatrix(node);
+      list.push({ key, box, inv: m.clone().invert(), scale: node.scale.x || 1 });
+    }
+  }
   return list;
 }
 
 function navBlocked(p, obstacles, radius = 0.20) {
-  if (p.x < -ROOM.halfW + 0.27 || p.x > ROOM.halfW - 0.27 ||
-      p.z < ROOM.zBack + 0.27 || p.z > ROOM.zFront - 0.27) return true;
+  if (!loungeNavContains(p.x, p.z, Math.max(0.27, radius + 0.05))) return true;
   const v = new THREE.Vector3();
   for (const o of obstacles) {
     v.set(p.x, 0, p.z).applyMatrix4(o.inv);
@@ -5408,9 +5418,11 @@ function navFindPath(start, goal, obstacles = navObstacles(), radius = 0.20) {
   if (navSegmentClear(a, b, obstacles, radius)) return [b];
 
   const step = 0.15;
-  const minX = -ROOM.halfW + 0.30, minZ = ROOM.zBack + 0.30;
-  const nx = Math.floor((ROOM.halfW * 2 - 0.60) / step) + 1;
-  const nz = Math.floor((ROOM.zFront - ROOM.zBack - 0.60) / step) + 1;
+  // Grid spans the main room AND the attached lounge so paths can cross the doorway.
+  const minX = Math.min(-ROOM.halfW, LOUNGE.x0) + 0.30, minZ = ROOM.zBack + 0.30;
+  const maxX = Math.max(ROOM.halfW, LOUNGE.x1) - 0.30, maxZ = LOUNGE.z1 - 0.30;
+  const nx = Math.floor((maxX - minX) / step) + 1;
+  const nz = Math.floor((maxZ - minZ) / step) + 1;
   const point = (k) => new THREE.Vector3(minX + (k % nx) * step, 0, minZ + Math.floor(k / nx) * step);
   const blocked = new Uint8Array(nx * nz);
   for (let k = 0; k < blocked.length; k++) blocked[k] = navBlocked(point(k), obstacles, radius) ? 1 : 0;
@@ -8591,6 +8603,7 @@ renderer.setAnimationLoop(() => {
   updateNovaNavigation(dt);
   monUpdate(dt);
   updateMiniBot(dt);
+  roomCameraPathUpdate(dt);
   loungeClampXRUser();
   navRestoreMeshy();
 
@@ -8682,6 +8695,7 @@ renderer.setAnimationLoop(() => {
       camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.2, roomRoot.position.y + ROOM.h * s - 0.2);
     }
     loungeClampDesktopCamera();
+    loungeUpdateUserSide();
   }
   renderer.render(scene, camera);
 });
@@ -10050,6 +10064,63 @@ function buildAttachedLounge() {
 }
 buildAttachedLounge();
 
+
+// ---------- Lounge navigation helpers (Nova + user camera share the doorway) ----------
+const LOUNGE_DOOR_CX = (LOUNGE.openX0 + LOUNGE.openX1) / 2; // -0.84, security door frame opening centre
+const LOUNGE_NAV_OBSTACLES = ["loungeSofa", "loungeCoffeeTable", "loungeMinibar", "loungeBookshelf", "loungeFloorLamp", "loungePlanterA", "loungePlanterB"];
+const LOUNGE_SPOT = new THREE.Vector3(LOUNGE_DOOR_CX, 0, 4.25);      // open floor between doorway and coffee table
+const MAIN_DOOR_SPOT = new THREE.Vector3(LOUNGE_DOOR_CX, 0, 1.35);   // main-room side of the doorway
+
+// Walkable union for Nova: main room, the doorway corridor, and the lounge.
+function loungeNavContains(x, z, m = 0.27) {
+  const L = LOUNGE;
+  const inMain = x >= -ROOM.halfW + m && x <= ROOM.halfW - m && z >= ROOM.zBack + m && z <= ROOM.zFront - m;
+  const inDoor = x >= L.openX0 + 0.22 && x <= L.openX1 - 0.22 && z >= ROOM.zFront - m - 0.05 && z <= L.z0 + m + 0.05;
+  const inLounge = x >= L.x0 + m && x <= L.x1 - m && z >= L.z0 - 0.02 && z <= L.z1 - m;
+  return inMain || inDoor || inLounge;
+}
+function loungeNavConstrain(x, z, m = 0.30) {
+  if (loungeNavContains(x, z, m)) return [x, z];
+  const L = LOUNGE;
+  const rects = [
+    [-ROOM.halfW + m, ROOM.halfW - m, ROOM.zBack + m, ROOM.zFront - m],
+    [L.openX0 + 0.22, L.openX1 - 0.22, ROOM.zFront - m - 0.05, L.z0 + m + 0.05],
+    [L.x0 + m, L.x1 - m, L.z0 - 0.02, L.z1 - m],
+  ];
+  let best = [x, z], bd = Infinity;
+  for (const [ax, bx, az, bz] of rects) {
+    const cx = THREE.MathUtils.clamp(x, ax, bx), cz = THREE.MathUtils.clamp(z, az, bz);
+    const d = (cx - x) ** 2 + (cz - z) ** 2;
+    if (d < bd) { bd = d; best = [cx, cz]; }
+  }
+  return best;
+}
+function loungeSideOf(z) { return z > LOUNGE.z0 + 0.25 ? "lounge" : (z < ROOM.zFront - 0.25 ? "main" : "door"); }
+
+// Route Nova through the doorway centre when start and goal are in different rooms.
+const _navFindPathOrig = navFindPath;
+navFindPath = function (start, goal, obstacles = navObstacles(), radius = 0.20) {
+  const a = new THREE.Vector3(start.x, 0, start.z);
+  const b = new THREE.Vector3(goal.x, 0, goal.z);
+  const sa = loungeSideOf(a.z), sb = loungeSideOf(b.z);
+  if (sa !== sb && sa !== "door" && sb !== "door" && !navSegmentClear(a, b, obstacles, radius)) {
+    const wMain = new THREE.Vector3(LOUNGE_DOOR_CX, 0, ROOM.zFront - 0.55);
+    const wLounge = new THREE.Vector3(LOUNGE_DOOR_CX, 0, LOUNGE.z0 + 0.55);
+    const [w1, w2] = sa === "main" ? [wMain, wLounge] : [wLounge, wMain];
+    const p1 = _navFindPathOrig(a, w1, obstacles, radius);
+    const mid = _navFindPathOrig(w1, w2, obstacles, radius);
+    const p2 = _navFindPathOrig(w2, b, obstacles, radius);
+    if (p1 && mid && p2) {
+      const out = [];
+      for (const seg of [p1, mid, p2]) for (const q of seg) {
+        if (!out.length || out[out.length - 1].distanceTo(q) > 0.02) out.push(q.clone());
+      }
+      return out;
+    }
+  }
+  return _navFindPathOrig(start, goal, obstacles, radius);
+};
+
 // Walkable union of main room + doorway + lounge, in roomRoot-local coordinates.
 function loungeContains(x, z, m) {
   const L = LOUNGE;
@@ -10103,7 +10174,31 @@ function loungeClampDesktopCamera() {
   roomRoot.updateWorldMatrix(true, false);
   const local = roomRoot.worldToLocal(camera.position.clone());
   const s = roomRoot.scale.x || 1;
-  const [x, z] = loungeConstrain(local.x, local.z, 0.25);
+  let [x, z] = loungeConstrain(local.x, local.z, 0.25);
+  // Doorway assist: zooming out dollies the camera backwards (+z) towards the front wall.
+  // If that push is blocked by the solid part of the front wall, slide the camera (and its
+  // orbit target) sideways toward the doorway so continued zoom-out walks into the lounge.
+  const L = LOUNGE;
+  const prevZ = loungeUser.clampPrevZ;
+  loungeUser.clampPrevZ = local.z;
+  const pushingBack = prevZ !== undefined && local.z > prevZ + 0.0005;
+  const blockedNow = x !== local.x || z !== local.z;
+  // Also guide sideways while approaching the front wall inside the main room, so the
+  // backward dolly lines up with the doorway centre instead of clipping a door jamb.
+  const approaching = !blockedNow && pushingBack && local.z > 1.75 && local.z <= ROOM.zFront - 0.25 + 0.001 && Math.abs(x - LOUNGE_DOOR_CX) > 0.2;
+  if (!roomCamPath.pts && loungeUser.side === "main" && ((blockedNow && local.z > ROOM.zFront - 0.3 && local.z > z + 0.002) || approaching)) {
+    const doorLo = L.openX0 + 0.12 + 0.25, doorHi = L.openX1 - 0.12 - 0.25;
+    if (x < doorLo || x > doorHi) {
+      const push = local.z - z;
+      const goal = LOUNGE_DOOR_CX;
+      const dx = THREE.MathUtils.clamp(goal - x, -Math.max(push * 1.6, 0.07), Math.max(push * 1.6, 0.07));
+      const nx = x + dx;
+      const tgt = roomRoot.worldToLocal(controls.target.clone());
+      tgt.x += nx - x;
+      controls.target.copy(roomRoot.localToWorld(tgt));
+      x = nx;
+    }
+  }
   const y = THREE.MathUtils.clamp(local.y, 0.2 / s, ROOM.h - 0.2);
   if (x !== local.x || z !== local.z || y !== local.y) {
     local.x = x; local.z = z; local.y = y;
@@ -10331,18 +10426,164 @@ function syncMiniBotUI() {
   if (status) status.textContent = (miniBot.auto ? "Auto · " : "") + (miniBot.currentName || "Loading");
 }
 
-function loungeCameraView(which) {
-  if (which === "lounge") {
-    // stand near the doorway looking into the lounge
-    __setView([-0.84, 1.62, 3.15], [-0.84, 0.85, 6.6]);
-  } else {
-    __setView([0, 1.56, 1.55], [0, 1.08, -1.65]);
+// Smooth camera path (with doorway waypoints when changing rooms).
+const roomCamPath = { pts: null, targets: null, seg: 0, t: 0, speed: 3.2 };
+function roomCamLocal(v) { roomRoot.updateWorldMatrix(true, false); return roomRoot.worldToLocal(v.clone()); }
+function roomCamWorld(x, y, z) { roomRoot.updateWorldMatrix(true, false); return roomRoot.localToWorld(new THREE.Vector3(x, y, z)); }
+
+function roomCameraGoTo(which) {
+  if (state.inXR) {
+    // Move the XR rig so the user's head ends up at the chosen spot.
+    const spot = which === "lounge" ? [-0.84, 3.6] : [0, 1.2];
+    roomRoot.updateWorldMatrix(true, false);
+    const head = getHeadPose().pos;
+    const local = roomRoot.worldToLocal(head.clone());
+    const dest = roomRoot.localToWorld(new THREE.Vector3(spot[0], local.y, spot[1]));
+    roomRoot.position.x += head.x - dest.x;
+    roomRoot.position.z += head.z - dest.z;
+    roomSwitchSyncUI(which);
+    return;
   }
+  monitor.cameraTween = null;
+  const camL = roomCamLocal(camera.position);
+  const fromLounge = camL.z > ROOM.zFront + 0.1;
+  let destPos, destTarget;
+  if (which === "lounge") {
+    destPos = [-0.84, 1.62, 3.35];
+    destTarget = [-0.84, 0.95, 6.5];
+  } else {
+    destPos = [0, 1.56, 1.55];
+    destTarget = [0, 1.08, -1.65];
+  }
+  const pts = [camera.position.clone()];
+  const tgts = [controls.target.clone()];
+  const goingToLounge = which === "lounge";
+  if (goingToLounge !== fromLounge) {
+    // Pass through the doorway centre.
+    const doorMain = roomCamWorld(-0.84, 1.6, 1.45);
+    const doorLounge = roomCamWorld(-0.84, 1.62, 3.3);
+    if (goingToLounge) {
+      pts.push(doorMain, doorLounge);
+      tgts.push(roomCamWorld(-0.84, 1.1, 3.2), roomCamWorld(-0.84, 0.95, 6.5));
+    } else {
+      pts.push(doorLounge, doorMain);
+      tgts.push(roomCamWorld(-0.84, 1.1, 1.6), roomCamWorld(-0.3, 1.08, -1.2));
+    }
+  }
+  pts.push(roomCamWorld(...destPos));
+  tgts.push(roomCamWorld(...destTarget));
+  roomCamPath.pts = pts;
+  roomCamPath.targets = tgts;
+  roomCamPath.seg = 0;
+  roomCamPath.t = 0;
+  loungeUser.side = goingToLounge ? "lounge" : "main";
+  roomSwitchSyncUI(which);
 }
+
+function roomCameraPathUpdate(dt) {
+  const P = roomCamPath;
+  if (!P.pts || state.inXR) return;
+  let remaining = P.speed * dt;
+  while (remaining > 0 && P.seg < P.pts.length - 1) {
+    const a = P.pts[P.seg], b = P.pts[P.seg + 1];
+    const len = Math.max(1e-4, a.distanceTo(b));
+    const left = (1 - P.t) * len;
+    if (remaining < left) { P.t += remaining / len; remaining = 0; }
+    else { remaining -= left; P.seg++; P.t = 0; }
+  }
+  const i = Math.min(P.seg, P.pts.length - 2);
+  const t = P.seg >= P.pts.length - 1 ? 1 : P.t;
+  const e = t;
+  camera.position.lerpVectors(P.pts[i], P.pts[i + 1], e);
+  controls.target.lerpVectors(P.targets[i], P.targets[i + 1], e);
+  if (P.seg >= P.pts.length - 1) P.pts = null;
+  controls.update();
+}
+
+function loungeCameraView(which) { roomCameraGoTo(which === "lounge" ? "lounge" : "main"); }
 function __setView(pos, target) {
   camera.position.set(...pos);
   controls.target.set(...target);
   controls.update();
+}
+
+function roomSwitchSyncUI(which) {
+  document.querySelectorAll("[data-room-switch]").forEach((b) => {
+    const on = b.dataset.roomSwitch === which;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+// Tracks which room the desktop/phone camera is in, and carries the orbit target along.
+const loungeUser = { side: "main", lastCam: null, lastTarget: null, blockedPush: 0 };
+
+function loungeUpdateUserSide() {
+  if (state.inXR) return;
+  roomRoot.updateWorldMatrix(true, false);
+  const camL = roomCamLocal(camera.position);
+  const tgtL = roomCamLocal(controls.target);
+  const inLounge = camL.z > LOUNGE.z0 + 0.2;
+  const inMain = camL.z < ROOM.zFront - 0.1;
+  if (roomCamPath.pts) {
+    loungeUser.lastCam = camL.clone();
+    loungeUser.lastTarget = tgtL.clone();
+    return;
+  }
+  if (inLounge && loungeUser.side !== "lounge") {
+    loungeUser.side = "lounge";
+    roomSwitchSyncUI("lounge");
+    // Backward dolly carried the camera through the doorway while still facing the main room.
+    // Turn the view into the lounge and step inside so continued zoom-out does not
+    // immediately dolly straight back out through the doorway.
+    if (tgtL.z < camL.z) {
+      const cx = THREE.MathUtils.clamp(camL.x, LOUNGE.x0 + 0.6, LOUNGE.x1 - 0.6);
+      const cz = Math.max(camL.z, 3.6);
+      camera.position.copy(roomCamWorld(cx, camL.y, cz));
+      controls.target.copy(roomCamWorld(cx, 0.95, Math.min(cz + 2.6, LOUNGE.z1 - 0.4)));
+      camL.set(cx, camL.y, cz);
+      tgtL.copy(roomCamLocal(controls.target));
+    }
+  } else if (inMain && loungeUser.side !== "main") {
+    loungeUser.side = "main";
+    roomSwitchSyncUI("main");
+  }
+  if (loungeUser.side === "lounge" && inLounge) {
+    // Keep the orbit pivot inside the lounge so orbit / pan / zoom behave naturally there.
+    const targetInLounge = tgtL.z > LOUNGE.z0 + 0.1 && tgtL.z < LOUNGE.z1 && tgtL.x > LOUNGE.x0 && tgtL.x < LOUNGE.x1;
+    if (!targetInLounge) {
+      // Place the pivot ahead of the camera, deeper inside the lounge.
+      const dir = new THREE.Vector3(tgtL.x - camL.x, 0, tgtL.z - camL.z);
+      let tx, tz;
+      if (dir.z > 0.3) {
+        const k = Math.min(3.0, Math.max(1.6, dir.length())) / Math.max(1e-4, dir.length());
+        tx = camL.x + dir.x * k; tz = camL.z + dir.z * k;
+      } else {
+        tx = camL.x; tz = camL.z + 2.4;
+      }
+      tx = THREE.MathUtils.clamp(tx, LOUNGE.x0 + 0.4, LOUNGE.x1 - 0.4);
+      tz = THREE.MathUtils.clamp(tz, Math.max(LOUNGE.z0 + 0.6, camL.z + 0.8), LOUNGE.z1 - 0.4);
+      controls.target.copy(roomCamWorld(tx, Math.min(tgtL.y, 1.2), tz));
+    } else if (loungeUser.lastCam && loungeUser.lastTarget) {
+      // Pan / walk: if the camera moved and the target did not follow (e.g. dolly), keep pivot nearby.
+      const d = Math.hypot(camL.x - tgtL.x, camL.z - tgtL.z);
+      if (d > 6.5) {
+        const k = 4.0 / d;
+        controls.target.copy(roomCamWorld(camL.x + (tgtL.x - camL.x) * k, tgtL.y, camL.z + (tgtL.z - camL.z) * k));
+      }
+    }
+  }
+  loungeUser.lastCam = roomCamLocal(camera.position);
+  loungeUser.lastTarget = roomCamLocal(controls.target);
+}
+
+function bindNovaLoungeActions() {
+  document.querySelectorAll("[data-nova-lounge]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ok = btn.dataset.novaLounge === "lounge" ? novaMoveTo("floor", LOUNGE_SPOT.clone()) : novaMoveTo("center");
+      if (!ok) showXRToast("Nova cannot reach that spot right now", 1600);
+    });
+  });
 }
 
 function bindLoungeUI() {
@@ -10355,6 +10596,12 @@ function bindLoungeUI() {
   const vm = document.getElementById("btn-visit-main");
   if (vl) vl.onclick = () => loungeCameraView("lounge");
   if (vm) vm.onclick = () => loungeCameraView("main");
+  document.querySelectorAll("[data-room-switch]").forEach((b) => {
+    b.addEventListener("click", () => roomCameraGoTo(b.dataset.roomSwitch));
+  });
+  controls.addEventListener("start", () => { roomCamPath.pts = null; });
+  roomSwitchSyncUI("main");
+  bindNovaLoungeActions();
 }
 
 // reset layout also restores mini bot home

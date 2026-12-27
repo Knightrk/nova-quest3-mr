@@ -542,6 +542,41 @@
       .brand-sub { display: none; }
     }
 
+    /* Room navigation pill: Main Room / Lounge */
+    #room-switch {
+      position: fixed;
+      top: 64px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      z-index: 21;
+    }
+    .room-switch-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text, #d9f6ff);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 6px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .room-switch-btn.active {
+      background: rgba(34, 230, 255, 0.22);
+      border-color: rgba(34, 230, 255, 0.65);
+      color: #b8fbff;
+    }
+    @media (max-width: 768px) {
+      #room-switch { top: 52px; }
+      .room-switch-btn { font-size: 12px; padding: 6px 12px; }
+    }
+
     /* Nova navigation and furniture actions */
     #nova-actions {
       margin: 10px 0 4px;
@@ -723,6 +758,11 @@
   <div id="voice-pill" role="status" aria-live="polite"></div>
   <div id="xr-toast" role="status" aria-live="polite"></div>
 
+  <div class="glass" id="room-switch" role="group" aria-label="Room navigation">
+    <button type="button" class="room-switch-btn active" data-room-switch="main" aria-pressed="true">Main Room</button>
+    <button type="button" class="room-switch-btn" data-room-switch="lounge" aria-pressed="false">Lounge</button>
+  </div>
+
   <div class="glass" id="hud-panel">
     <div class="section-title">Nova Avatar</div>
     <div class="avatar-select-wrap">
@@ -790,6 +830,8 @@
         <button type="button" class="chip" data-nova-move="chair" aria-pressed="false">Chair (Sit)</button>
         <button type="button" class="chip" data-nova-move="bedSit" aria-pressed="false">Bed (Sit)</button>
         <button type="button" class="chip" data-nova-move="bed" aria-pressed="false">Bed (Lie Down)</button>
+        <button type="button" class="chip" data-nova-lounge="lounge">Walk to Lounge</button>
+        <button type="button" class="chip" data-nova-lounge="main">Walk to Main Room</button>
         <button type="button" class="chip nova-move-wide" id="btn-nova-tap-floor" aria-pressed="false">Tap Floor to Walk</button>
       </div>
       <div class="voice-hint" id="nova-move-hint" hidden>Tap an open floor spot to walk Nova there. Drag to rotate the camera.</div>
