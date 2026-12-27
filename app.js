@@ -2846,9 +2846,10 @@ function applyEgKinBody(vrm, root, anim, elapsed, dt, pose) {
   }
 
   // Subtle gaze and jaw motion; speech remains driven by facial expressions.
-  const talking = anim.startsWith("Talk");
-  const gazeX = Math.sin(elapsed * 0.61) * 0.045 + Math.sin(elapsed * 1.37) * 0.015;
-  const gazeY = (anim === "ThoughtfulWalk" ? 0.035 : 0) + Math.sin(elapsed * 0.83) * 0.025;
+  const talking = anim.startsWith("Talk") || faceIsSpeaking();
+  const manualGaze = facePrefs.gaze !== "auto";
+  const gazeX = manualGaze ? 0 : Math.sin(elapsed * 0.61) * 0.045 + Math.sin(elapsed * 1.37) * 0.015;
+  const gazeY = manualGaze ? 0 : (anim === "ThoughtfulWalk" ? 0.035 : 0) + Math.sin(elapsed * 0.83) * 0.025;
   pose.leftEye = [gazeY, gazeX, 0];
   pose.rightEye = [gazeY, gazeX, 0];
   pose.jaw = [talking ? 0.012 * (0.5 + 0.5 * Math.sin(elapsed * 11.5)) :
@@ -2908,6 +2909,344 @@ function groundEgKinBody(vrm, root) {
   vrm.humanoid.update();
   root.updateMatrixWorld(true);
 }
+
+// ---------- Face Expressions: all 32 VRM expressions ----------
+const FACE_MOODS = {
+  auto: "Auto (Alive)",
+  happy: "Happy", smile_big: "Big Smile", smile_soft: "Soft Smile", laugh: "Laugh",
+  flirty: "Flirty", wink: "Wink L", wink_right: "Wink R", shy: "Shy", teasing: "Teasing",
+  kiss: "Kiss", pucker: "Pucker", pout: "Pout", lip_bite: "Lip Bite",
+  surprised: "Surprised", relaxed: "Relaxed", sleepy: "Sleepy", pleasure: "Pleasure",
+  sad: "Sad", angry: "Angry", neutral: "Neutral",
+};
+const FACE_VOWELS = ["aa", "ee", "ih", "oh", "ou"];
+const FACE_LOOKS = ["lookLeft", "lookRight", "lookUp", "lookDown"];
+const FACE_BLINKS = ["blink", "blinkLeft", "blinkRight"];
+const FACE_ALL = [
+  ...Object.keys(FACE_MOODS).filter((k) => k !== "auto"),
+  ...FACE_VOWELS, ...FACE_LOOKS, ...FACE_BLINKS,
+];
+const FACE_CLOSED_EYES = { wink: 1, wink_right: 1, kiss: 1, sleepy: 1, pleasure: 1, laugh: 0.65 };
+const FACE_MOUTH = {
+  kiss: 0.85, pucker: 0.9, pout: 0.7, lip_bite: 0.85, laugh: 0.55,
+  smile_big: 0.45, surprised: 0.45, teasing: 0.45, happy: 0.3,
+  smile_soft: 0.2, flirty: 0.2, shy: 0.15, relaxed: 0.1,
+  wink: 0.1, wink_right: 0.1, sleepy: 0.1, pleasure: 0.25,
+  sad: 0.3, angry: 0.3, neutral: 0,
+};
+const FACE_STORAGE_KEY = "nova-quest3-face-expressions-v1";
+const faceClamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, Number.isFinite(x) ? x : 0));
+const faceZeros = () => Object.fromEntries(FACE_ALL.map((k) => [k, 0]));
+const facePrefs = { mode: "auto", intensity: 85, gaze: "auto" };
+try {
+  const saved = JSON.parse(localStorage.getItem(FACE_STORAGE_KEY) || "null");
+  if (saved && typeof saved === "object") {
+    if (typeof saved.mode === "string" && Object.prototype.hasOwnProperty.call(FACE_MOODS, saved.mode)) facePrefs.mode = saved.mode;
+    if (typeof saved.intensity === "number" && Number.isFinite(saved.intensity)) facePrefs.intensity = faceClamp(saved.intensity, 25, 100);
+    if (["auto", "center", "lookLeft", "lookRight", "lookUp", "lookDown"].includes(saved.gaze)) facePrefs.gaze = saved.gaze;
+  }
+} catch { /* Storage may be unavailable. */ }
+
+const face = {
+  time: 0, moods: faceZeros(), gaze: faceZeros(), vowels: faceZeros(),
+  talk: 0, talkTime: 0, blinkTimer: 2.2, blinkPhase: -1, blinkType: "blink",
+  speech: null, output: faceZeros(), context: "idle", uiKey: "",
+};
+const faceConfigured = new WeakSet();
+
+function faceSave() {
+  try { localStorage.setItem(FACE_STORAGE_KEY, JSON.stringify(facePrefs)); }
+  catch { /* Face controls remain usable without storage. */ }
+}
+
+function facePulse(t, start, duration) {
+  if (t <= start || t >= start + duration) return 0;
+  const p = (t - start) / duration;
+  const edge = Math.min(1, p / 0.25, (1 - p) / 0.25);
+  return edge * edge * (3 - 2 * edge);
+}
+
+function faceMix(a, b, w) {
+  if (w <= 0) return a;
+  if (w >= 1) return { ...b };
+  const out = {};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) out[k] = (a[k] || 0) * (1 - w) + (b[k] || 0) * w;
+  return out;
+}
+
+function faceIsSpeaking() {
+  const s = face.speech;
+  if (!s) return false;
+  const synth = window.speechSynthesis;
+  const now = performance.now();
+  if (s.paused) return false;
+  if (s.active) {
+    // Recover if a browser drops the end event.
+    if (synth && !synth.speaking && !synth.pending && now - s.started > 1000) {
+      face.speech = null;
+      return false;
+    }
+    return true;
+  }
+  if (synth?.speaking && now - s.created > 250) return true;
+  if (synth && !synth.speaking && !synth.pending && now - s.created > 2000) face.speech = null;
+  return false;
+}
+
+function faceContext(anim) {
+  if (typeof nav !== "undefined") {
+    if (nav.furniture && nav.weight > 0.35) return nav.furniture === "bed" ? "bed" : "sit";
+    if (nav.phase === "walk") return anim === "HotWalk" || anim === "ThoughtfulWalk" ? anim : "walk";
+  }
+  if (anim === "SitRelaxed" || anim === "SitChair") return "sit";
+  if (anim === "LieDown") return "bed";
+  if (anim === "Wave" || anim === "StandClap" || anim.includes("Dance")) return "lively";
+  if (anim === "HotWalk" || anim === "ThoughtfulWalk") return anim;
+  if (anim.includes("Walk")) return "walk";
+  return "idle";
+}
+
+function faceAutoMood(context, t) {
+  const micro = Math.sin(t * 0.83) * 0.035 + Math.sin(t * 1.71 + 0.6) * 0.02;
+  let mood;
+  if (context === "lively") {
+    mood = { happy: 0.75 + micro * 0.5, smile_big: 0.5 + micro * 0.5 };
+    const cycle = t % 12;
+    mood = faceMix(mood, { wink: 0.8, smile_soft: 0.12 }, facePulse(cycle, 4.5, 0.9));
+    mood = faceMix(mood, { wink_right: 0.8, smile_soft: 0.12 }, facePulse(cycle, 10.5, 0.9));
+  } else if (context === "HotWalk") {
+    mood = { smile_soft: 0.62 + micro, flirty: 0.28 };
+  } else if (context === "ThoughtfulWalk") {
+    mood = { smile_soft: 0.32 + micro, relaxed: 0.48 };
+  } else if (context === "walk") {
+    mood = { smile_soft: 0.62 + micro, relaxed: 0.12 };
+  } else if (context === "sit") {
+    mood = { relaxed: 0.42 + micro * 0.5, smile_soft: 0.48 + micro };
+  } else if (context === "bed") {
+    mood = { sleepy: 0.68 + micro * 0.5, relaxed: 0.22, smile_soft: 0.12 };
+  } else {
+    mood = { smile_soft: 0.55 + micro };
+    const cycle = t % 18;
+    mood = faceMix(mood, { relaxed: 0.48, smile_soft: 0.3 }, facePulse(cycle, 5, 3));
+    mood = faceMix(mood, { flirty: 0.42, smile_soft: 0.3 }, facePulse(cycle, 12, 2.8));
+  }
+  return mood;
+}
+
+function faceLerp(current, key, target, alpha) {
+  const from = Number.isFinite(current[key]) ? current[key] : 0;
+  let value = from + (faceClamp(target) - from) * alpha;
+  if (Math.abs(value - target) < 0.0005) value = faceClamp(target);
+  current[key] = faceClamp(value);
+}
+
+function faceBlink(type = "blink") {
+  if (!FACE_BLINKS.includes(type)) return;
+  face.blinkType = type;
+  face.blinkPhase = 0;
+}
+
+function updateFaceExpressions(vrmObj, anim, dt) {
+  const em = vrmObj?.expressionManager;
+  if (!em) return;
+  dt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+  if (!faceConfigured.has(em)) {
+    // Blink conflicts are handled here, including combinations of expressions.
+    for (const name of FACE_ALL) {
+      const e = em.expressionMap?.[name];
+      if (e) e.overrideBlink = "none";
+    }
+    faceConfigured.add(em);
+  }
+  face.time += dt;
+  const t = face.time;
+  const intensity = facePrefs.intensity / 100;
+  const autoScale = intensity / 0.85;
+  const speaking = faceIsSpeaking();
+  const talking = anim.startsWith("Talk") || speaking;
+  const context = faceContext(anim);
+  face.context = context;
+
+  let target;
+  if (facePrefs.mode === "auto") {
+    target = faceAutoMood(context, t);
+    if (talking) {
+      const cycle = face.talkTime % 9;
+      let talkMood = { smile_soft: 0.58 + Math.sin(t * 1.3) * 0.04 };
+      talkMood = faceMix(talkMood, { happy: 0.65 }, facePulse(cycle, 2.0, 2.2));
+      talkMood = faceMix(talkMood, { surprised: 0.48 }, facePulse(cycle, 5.5, 1.4));
+      target = talkMood;
+    }
+    for (const k of Object.keys(target)) target[k] = faceClamp(target[k] * autoScale);
+    // Keep combined auto expressions within a natural deformation range.
+    const sum = Object.values(target).reduce((a, b) => a + b, 0);
+    if (sum > 1.3) for (const k of Object.keys(target)) target[k] *= 1.3 / sum;
+  } else {
+    target = { [facePrefs.mode]: intensity };
+  }
+
+  const alpha = 1 - Math.exp(-9 * dt);
+  face.talk += ((talking ? 1 : 0) - face.talk) * (1 - Math.exp(-14 * dt));
+  if (face.talk < 0.0005 && !talking) face.talk = 0;
+
+  const vowelTarget = faceZeros();
+  if (talking) {
+    face.talkTime += dt;
+    const syllable = 0.18;
+    const index = Math.floor(face.talkTime / syllable);
+    const p = (face.talkTime % syllable) / syllable;
+    const vowel = FACE_VOWELS[index % FACE_VOWELS.length];
+    // Brief pauses between phrases make the speech cadence natural.
+    const phrase = index % 20;
+    const pause = phrase === 19;
+    const envelope = Math.pow(Math.sin(Math.PI * p), 0.65);
+    const strength = 0.72 * (0.65 + 0.35 * autoScale);
+    vowelTarget[vowel] = pause ? 0 : faceClamp(envelope * strength, 0, 0.9);
+  }
+  const vowelAlpha = 1 - Math.exp(-38 * dt);
+  for (const k of FACE_VOWELS) faceLerp(face.vowels, k, vowelTarget[k], vowelAlpha);
+
+  for (const k of Object.keys(FACE_MOODS)) {
+    if (k !== "auto") faceLerp(face.moods, k, target[k] || 0, alpha);
+  }
+
+  const out = faceZeros();
+  const mouthActivity = FACE_VOWELS.reduce((a, k) => a + face.vowels[k], 0);
+  const articulation = face.talk * Math.min(1, 0.35 + mouthActivity * 1.5);
+  for (const k of Object.keys(FACE_MOODS)) {
+    if (k === "auto") continue;
+    out[k] = face.moods[k] * (1 - articulation * (FACE_MOUTH[k] || 0));
+  }
+  for (const k of FACE_VOWELS) out[k] = face.vowels[k];
+
+  // Gaze: hold a glance briefly, then return to center.
+  const gazeTarget = faceZeros();
+  if (facePrefs.gaze === "auto") {
+    const cycle = t % 11;
+    let strength = context === "bed" ? 0.18 : 0.65;
+    gazeTarget.lookLeft = facePulse(cycle, 1.5, 1.5) * strength;
+    gazeTarget.lookRight = facePulse(cycle, 4.5, 1.5) * strength;
+    gazeTarget.lookUp = facePulse(cycle, 7.5, 1.3) * strength * 0.75;
+    if (facePrefs.mode === "shy" || context === "ThoughtfulWalk") {
+      gazeTarget.lookDown = facePulse(cycle, 9.2, 1.3) * 0.4;
+    }
+  } else if (facePrefs.gaze !== "center") {
+    gazeTarget[facePrefs.gaze] = 1;
+  }
+  for (const k of FACE_LOOKS) {
+    faceLerp(face.gaze, k, gazeTarget[k], 1 - Math.exp(-12 * dt));
+    out[k] = face.gaze[k];
+  }
+
+  // Suppress blinks while either wink or a closed-eye expression is active.
+  let suppression = 0;
+  for (const [k, weight] of Object.entries(FACE_CLOSED_EYES)) {
+    const amount = face.moods[k];
+    if (k === "wink" || k === "wink_right" || k === "sleepy" || k === "kiss") {
+      suppression = Math.max(suppression, Math.min(1, amount / 0.12));
+    } else {
+      suppression = Math.max(suppression, Math.min(1, amount * weight / 0.5));
+    }
+  }
+
+  if (face.blinkPhase < 0) {
+    face.blinkTimer -= dt;
+    if (face.blinkTimer <= 0) faceBlink("blink");
+  }
+  let blinkValue = 0;
+  if (face.blinkPhase >= 0) {
+    face.blinkPhase += dt / 0.18;
+    if (face.blinkPhase >= 1) {
+      face.blinkPhase = -1;
+      face.blinkTimer = 2.6 + Math.random() * 3.0;
+    } else {
+      blinkValue = Math.sin(face.blinkPhase * Math.PI);
+    }
+  }
+  if (suppression >= 0.999) {
+    blinkValue = 0;
+    if (face.blinkPhase >= 0) {
+      face.blinkPhase = -1;
+      face.blinkTimer = 2.6 + Math.random() * 3.0;
+    }
+  }
+  out[face.blinkType] = blinkValue * (1 - suppression);
+
+  for (const k of FACE_ALL) {
+    const value = faceClamp(out[k]);
+    face.output[k] = value;
+    if (em.expressionMap ? em.expressionMap[k] : em.getExpression?.(k)) em.setValue(k, value);
+  }
+}
+
+function faceSyncUI() {
+  const section = document.getElementById("face-expressions");
+  if (!section) return;
+  const unsupported = state.avatarId === "meshy_b1";
+  const key = [facePrefs.mode, facePrefs.intensity, facePrefs.gaze, unsupported].join("|");
+  if (key === face.uiKey) return;
+  face.uiKey = key;
+  document.getElementById("face-expression-status").textContent = unsupported ? "Unavailable" : FACE_MOODS[facePrefs.mode];
+  document.getElementById("face-expression-note").hidden = !unsupported;
+  section.querySelectorAll("[data-face-expression]").forEach((b) => {
+    const active = b.dataset.faceExpression === facePrefs.mode;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  section.querySelectorAll("[data-face-gaze]").forEach((b) => {
+    const active = b.dataset.faceGaze === facePrefs.gaze;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  section.querySelectorAll("button, input").forEach((el) => { el.disabled = unsupported; });
+  document.getElementById("face-intensity").value = String(facePrefs.intensity);
+  document.getElementById("face-intensity-val").textContent = Math.round(facePrefs.intensity) + "%";
+}
+
+function faceSetMode(mode) {
+  if (!Object.prototype.hasOwnProperty.call(FACE_MOODS, mode)) return;
+  facePrefs.mode = mode;
+  faceSave(); faceSyncUI();
+}
+function faceSetIntensity(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return;
+  facePrefs.intensity = faceClamp(n, 25, 100);
+  faceSave(); faceSyncUI();
+}
+function faceSetGaze(gaze) {
+  if (!["auto", "center", ...FACE_LOOKS].includes(gaze)) return;
+  facePrefs.gaze = gaze;
+  faceSave(); faceSyncUI();
+}
+
+(() => {
+  const section = document.getElementById("face-expressions");
+  if (!section) return;
+  const grid = document.getElementById("face-expression-grid");
+  for (const [name, label] of Object.entries(FACE_MOODS)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.dataset.faceExpression = name;
+    b.textContent = label;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => faceSetMode(name));
+    grid.appendChild(b);
+  }
+  section.querySelectorAll("[data-face-gaze]").forEach((b) => {
+    b.addEventListener("click", () => faceSetGaze(b.dataset.faceGaze));
+  });
+  section.querySelectorAll("[data-face-blink]").forEach((b) => {
+    b.addEventListener("click", () => faceBlink(b.dataset.faceBlink));
+  });
+  const slider = document.getElementById("face-intensity");
+  slider.addEventListener("input", () => faceSetIntensity(slider.value));
+  for (const type of ["pointerdown", "touchstart", "wheel"]) {
+    section.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+  }
+  faceSyncUI();
+})();
 
 function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   if (!vrmObj || !rootObj || !rootObj.visible) return;
@@ -3006,34 +3345,7 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
   applyEgKinArmsAndHands(vrmObj, rootObj, anim, elapsed, dt);
 
   // Facial expressions + natural auto-blinking
-  const em = vrmObj.expressionManager;
-  if (em) {
-    vrmAnimState.blinkTimer -= dt;
-    if (!vrmAnimState.isBlinking && vrmAnimState.blinkTimer <= 0) {
-      vrmAnimState.isBlinking = true;
-      vrmAnimState.blinkPhase = 0;
-    }
-    let blinkVal = 0;
-    if (vrmAnimState.isBlinking) {
-      vrmAnimState.blinkPhase += dt / 0.15;
-      if (vrmAnimState.blinkPhase >= 1) {
-        vrmAnimState.isBlinking = false;
-        vrmAnimState.blinkTimer = 2.6 + Math.random() * 3.0;
-        blinkVal = 0;
-      } else {
-        blinkVal = Math.sin(vrmAnimState.blinkPhase * Math.PI);
-      }
-    }
-    em.setValue("blink", blinkVal);
-
-    const isTalking = anim.startsWith("Talk");
-    const isHappy = anim === "Wave" || anim === "StandClap" || anim.includes("Dance");
-    em.setValue("happy", isHappy ? 0.42 : 0.0);
-    em.setValue("smile_soft", isHappy ? 0.28 : 0.22);
-    em.setValue("aa", isTalking ? Math.max(0, Math.sin(elapsed * 11.5) * 0.45) : 0);
-    em.setValue("ih", isTalking ? Math.max(0, Math.cos(elapsed * 8.3) * 0.28) : 0);
-    em.setValue("ou", isTalking ? Math.max(0, Math.sin(elapsed * 6.7 + 1.1) * 0.22) : 0);
-  }
+  updateFaceExpressions(vrmObj, anim, dt);
 
   vrmObj.update(dt);
   groundEgKinBody(vrmObj, rootObj);
@@ -3700,6 +4012,7 @@ function sync2DHUD() {
   document.getElementById("btn-drone-orbit").classList.toggle("active", state.droneOrbit);
   document.getElementById("pill-anim").textContent = ANIM_LABELS[state.currentAnim] || state.currentAnim;
   navSyncUI();
+  faceSyncUI();
   document.getElementById("pill-mode").textContent = state.hologramMode ? "Hologram" : "Realistic";
   const rw = document.getElementById("btn-room-walls");
   if (rw) {
@@ -6251,8 +6564,21 @@ let talkReturnTimer = null;
 function novaSay(text) {
   if (!("speechSynthesis" in window)) return;
   try {
+    face.speech = null;
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
+    const speech = { active: false, paused: false, created: performance.now(), started: 0 };
+    face.speech = speech;
+    u.onstart = () => {
+      if (face.speech !== speech) return;
+      speech.active = true;
+      speech.started = performance.now();
+    };
+    u.onend = u.onerror = () => {
+      if (face.speech === speech) face.speech = null;
+    };
+    u.onpause = () => { if (face.speech === speech) speech.paused = true; };
+    u.onresume = () => { if (face.speech === speech) speech.paused = false; };
     const v = pickFemaleVoice();
     if (v) u.voice = v;
     u.lang = v ? v.lang : "en-IN";
@@ -6260,7 +6586,9 @@ function novaSay(text) {
     u.rate = 1.0;
     u.volume = 1.0;
     window.speechSynthesis.speak(u);
-  } catch {}
+  } catch {
+    face.speech = null;
+  }
 }
 
 function novaReply(text, heard, animWhileTalking = true) {
@@ -7089,6 +7417,11 @@ window.__NOVA_MR__ = {
     return { settings: { ...lightingState }, exposure: renderer.toneMappingExposure, environmentIntensity: scene.environmentIntensity, lights };
   },
   state,
+  faceExpressions: {
+    setMode: faceSetMode, setIntensity: faceSetIntensity, setGaze: faceSetGaze, blink: faceBlink,
+    get settings() { return { ...facePrefs }; },
+    get debug() { return { context: face.context, talking: face.talk, output: { ...face.output } }; },
+  },
   playAnimation,
   novaMoveTo,
   navSetTap,

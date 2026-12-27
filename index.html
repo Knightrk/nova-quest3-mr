@@ -568,6 +568,34 @@
     #nova-actions .nova-move-wide { grid-column: 1 / -1; }
     #nova-actions :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
     #nova-move-hint { padding: 0 0 10px; margin: -3px 0 0; }
+    #face-expressions {
+      margin: 10px 0 4px; border: 1px solid rgba(34, 230, 255, 0.25);
+      border-radius: 10px; background: rgba(8, 18, 34, 0.48); padding: 0 10px;
+    }
+    #face-expressions > summary {
+      display: flex; align-items: center; gap: 7px; padding: 9px 0;
+      cursor: pointer; list-style: none; font-size: 11px; font-weight: 700;
+      letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan);
+    }
+    #face-expressions > summary::-webkit-details-marker { display: none; }
+    #face-expressions > summary::before { content: "▸"; font-size: 11px; }
+    #face-expressions[open] > summary::before { content: "▾"; }
+    #face-expression-status {
+      margin-left: auto; color: var(--muted); font-weight: 500;
+      letter-spacing: 0; text-transform: none;
+    }
+    #face-expression-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+    #face-expressions .chip { text-align: center; padding: 6px 2px; min-width: 0; font-size: 10.5px; }
+    #face-expression-grid [data-face-expression="auto"] { grid-column: 1 / -1; }
+    #face-expressions .chip:disabled, #face-expressions input:disabled { opacity: 0.45; cursor: default; }
+    #face-expressions :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .face-mini-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+    .face-blink-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 5px 0 10px; }
+    #face-expression-note { margin: 0 0 8px; }
+    @media (max-width: 768px) {
+      #face-expressions > summary { padding: 11px 0; }
+      #face-expressions .chip { padding: 8px 1px; font-size: 11px; }
+    }
   </style>
   <script type="importmap">
     {
@@ -679,6 +707,31 @@
         <button type="button" class="chip nova-move-wide" id="btn-nova-tap-floor" aria-pressed="false">Tap Floor to Walk</button>
       </div>
       <div class="voice-hint" id="nova-move-hint" hidden>Tap an open floor spot to walk Nova there. Drag to rotate the camera.</div>
+    </details>
+
+    <details id="face-expressions">
+      <summary>FACE EXPRESSIONS <span id="face-expression-status">Auto (Alive)</span></summary>
+      <div class="voice-hint" id="face-expression-note" hidden>Facial expressions are not available for the Meshy avatar. Select an EG Kin avatar to use them.</div>
+      <div id="face-expression-grid" role="group" aria-label="Nova facial expressions"></div>
+      <div class="light-row" style="margin-top: 8px;">
+        <label for="face-intensity">Intensity</label>
+        <input type="range" id="face-intensity" min="25" max="100" step="1" value="85" aria-label="Expression intensity" />
+        <output id="face-intensity-val" for="face-intensity">85%</output>
+      </div>
+      <div class="light-group-title">Eye Gaze</div>
+      <div class="face-mini-row" role="group" aria-label="Eye gaze">
+        <button type="button" class="chip active" data-face-gaze="auto" aria-pressed="true">Auto</button>
+        <button type="button" class="chip" data-face-gaze="center" aria-pressed="false">Center</button>
+        <button type="button" class="chip" data-face-gaze="lookLeft" aria-pressed="false">Left</button>
+        <button type="button" class="chip" data-face-gaze="lookRight" aria-pressed="false">Right</button>
+        <button type="button" class="chip" data-face-gaze="lookUp" aria-pressed="false">Up</button>
+        <button type="button" class="chip" data-face-gaze="lookDown" aria-pressed="false">Down</button>
+      </div>
+      <div class="face-blink-row" role="group" aria-label="Blink controls">
+        <button type="button" class="chip" data-face-blink="blink">Blink Now</button>
+        <button type="button" class="chip" data-face-blink="blinkLeft">Blink L</button>
+        <button type="button" class="chip" data-face-blink="blinkRight">Blink R</button>
+      </div>
     </details>
 
     <div class="section-title">Nova Animations (<span id="anim-count">0</span>)</div>
