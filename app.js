@@ -3770,6 +3770,8 @@ async function initAssets() {
 
   for (const key of ["floorPad", "loungePod", "commanderChair", "bed"]) navFurniture(key);
   registerAllGrabbables();
+  await loadLoungeProps();
+  bindLoungeUI();
   build2DHUD();
   applySceneMode();
   redrawCenterScreen();
@@ -8427,6 +8429,8 @@ renderer.setAnimationLoop(() => {
 
   updateNovaNavigation(dt);
   monUpdate(dt);
+  updateMiniBot(dt);
+  loungeClampXRUser();
   navRestoreMeshy();
 
   if (state.avatarId === "black_outfit" || state.avatarId === "white_denim") updateEgKinVrm(dt, elapsed, egkinVrm, egkinRoot);
@@ -8513,10 +8517,10 @@ renderer.setAnimationLoop(() => {
     if (state.roomWalls && state.scalePreset !== "mini") {
       const s = roomRoot.scale.x;
       const pad = 0.25 * s;
-      camera.position.x = THREE.MathUtils.clamp(camera.position.x, roomRoot.position.x - ROOM.halfW * s + pad, roomRoot.position.x + ROOM.halfW * s - pad);
-      camera.position.z = THREE.MathUtils.clamp(camera.position.z, roomRoot.position.z + ROOM.zBack * s + pad, roomRoot.position.z + ROOM.zFront * s - pad);
+      // x/z bounds handled by loungeClampDesktopCamera (main room + doorway + attached lounge)
       camera.position.y = THREE.MathUtils.clamp(camera.position.y, 0.2, roomRoot.position.y + ROOM.h * s - 0.2);
     }
+    loungeClampDesktopCamera();
   }
   renderer.render(scene, camera);
 });
@@ -9761,6 +9765,450 @@ window.__NOVA_MR__ = {
     document.getElementById("hud-panel").classList.toggle("collapsed", !show);
   },
 };
+
+
+// ---------- Attached Futuristic Lounge Wing + Personal Room props + AI Companion Mini-Bot ----------
+const LOUNGE = {
+  doorX: -0.84, doorScale: 1.48,
+  x0: -3.55, x1: 1.87, z0: 2.52, z1: 7.72,
+  openX0: -1.58, openX1: -0.10, openTop: 2.12,
+};
+const loungeGroup = new THREE.Group();
+loungeGroup.name = "attachedLounge";
+virtualRoomGroup.add(loungeGroup);
+const loungePropNodes = {};
+const loungeLights = [];
+
+function loungeBox(w, h, d, mat, x, y, z, parent = loungeGroup) {
+  return addBox(parent, w, h, d, mat, x, y, z);
+}
+
+function buildAttachedLounge() {
+  const { halfW, zFront, h, t } = ROOM;
+  const L = LOUNGE;
+  // Carve the doorway out of the front wall (behind the default camera) between the bed and the cryo capsule.
+  const frontWall = virtualRoomGroup.children.find((c) => c.isMesh && c.geometry?.parameters?.width > 9 && Math.abs(c.position.z - (zFront + t / 2)) < 0.01);
+  if (frontWall) frontWall.visible = false;
+  const wallZ = zFront + t / 2;
+  const leftEdge = -halfW - t, rightEdge = halfW + t;
+  loungeBox(L.openX0 - leftEdge, h, t, wallMat, (leftEdge + L.openX0) / 2, h / 2, wallZ);
+  loungeBox(rightEdge - L.openX1, h, t, wallMat, (L.openX1 + rightEdge) / 2, h / 2, wallZ);
+  loungeBox(L.openX1 - L.openX0, h - L.openTop, t, wallMat, (L.openX0 + L.openX1) / 2, (h + L.openTop) / 2, wallZ);
+  // Front-wall trims / slats / baseboards crossing the doorway are hidden and rebuilt as side segments.
+  const cut0 = L.openX0 - 0.06, cut1 = L.openX1 + 0.06;
+  for (const c of virtualRoomGroup.children) {
+    if (!c.isMesh || c === frontWall) continue;
+    const p = c.geometry?.parameters;
+    if (!p || !p.width) continue;
+    const nearFront = c.position.z > 2.15 && c.position.z < 2.42;
+    if (!nearFront) continue;
+    const isStrip = p.width > 6 && p.height < 0.2;
+    if (isStrip) {
+      c.visible = false;
+      const y = c.position.y, z = c.position.z;
+      const x0 = c.position.x - p.width / 2, x1 = c.position.x + p.width / 2;
+      // baseboards stop at the floor opening; the mid cove stops at the opening too
+      loungeBox(cut0 - x0, p.height, p.depth, c.material, (x0 + cut0) / 2, y, z);
+      loungeBox(x1 - cut1, p.height, p.depth, c.material, (cut1 + x1) / 2, y, z);
+    }
+  }
+  for (const c of virtualRoomGroup.children) {
+    if (!c.isMesh) continue;
+    const p = c.geometry?.parameters;
+    if (!p) continue;
+    if (Math.abs(c.position.z - 2.38) < 0.012 && p.height > 2.5 && p.width < 0.06 && c.position.x > cut0 && c.position.x < cut1) c.visible = false;
+  }
+
+  // Lounge shell
+  const lw = L.x1 - L.x0, ld = L.z1 - L.z0;
+  const cx = (L.x0 + L.x1) / 2, cz = (L.z0 + L.z1) / 2;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(lw + t * 2, ld + t), roomFloorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(cx, 0, cz + t / 2);
+  floor.receiveShadow = true;
+  loungeGroup.add(floor);
+  loungeBox(lw + t * 2, t, ld + t * 2, ceilingMat, cx, h + t / 2, cz);
+  // side walls: left wall has a window opening (z 4.05..6.35, y 0.75..2.55)
+  const win = { z0: 4.05, z1: 6.35, y0: 0.75, y1: 2.55 };
+  const lx = L.x0 - t / 2, rx = L.x1 + t / 2;
+  loungeBox(t, h, win.z0 - L.z0 + t, wallMat, lx, h / 2, (L.z0 - t + win.z0) / 2);
+  loungeBox(t, h, L.z1 + t - win.z1, wallMat, lx, h / 2, (win.z1 + L.z1 + t) / 2);
+  loungeBox(t, win.y0, win.z1 - win.z0, wallMat, lx, win.y0 / 2, (win.z0 + win.z1) / 2);
+  loungeBox(t, h - win.y1, win.z1 - win.z0, wallMat, lx, (h + win.y1) / 2, (win.z0 + win.z1) / 2);
+  loungeBox(t, h, ld + t, wallMat, rx, h / 2, cz + t / 2);
+  loungeBox(lw + t * 2, h, t, wallMat, cx, h / 2, L.z1 + t / 2);
+  // window frame + glass
+  const fw = 0.06, wz = (win.z0 + win.z1) / 2, wy = (win.y0 + win.y1) / 2;
+  loungeBox(0.08, fw, win.z1 - win.z0 + fw * 2, trimMat, L.x0 + 0.02, win.y1 + fw / 2, wz);
+  loungeBox(0.08, fw, win.z1 - win.z0 + fw * 2, trimMat, L.x0 + 0.02, win.y0 - fw / 2, wz);
+  loungeBox(0.08, win.y1 - win.y0 + fw * 2, fw, trimMat, L.x0 + 0.02, wy, win.z0 - fw / 2);
+  loungeBox(0.08, win.y1 - win.y0 + fw * 2, fw, trimMat, L.x0 + 0.02, wy, win.z1 + fw / 2);
+  loungeBox(0.06, win.y1 - win.y0, 0.04, trimMat, L.x0 + 0.015, wy, wz);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(win.z1 - win.z0, win.y1 - win.y0),
+    new THREE.MeshPhysicalMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.07, roughness: 0.04, metalness: 0, side: THREE.DoubleSide, depthWrite: false }));
+  glass.rotation.y = Math.PI / 2;
+  glass.position.set(L.x0 - 0.01, wy, wz);
+  loungeGroup.add(glass);
+  // cyan baseboard LEDs + mid amber cove on lounge walls
+  loungeBox(0.02, 0.035, ld - 0.1, cyanLedMat, L.x0 + 0.012, 0.045, cz);
+  loungeBox(0.02, 0.035, ld - 0.1, cyanLedMat, L.x1 - 0.012, 0.045, cz);
+  loungeBox(lw - 0.1, 0.035, 0.02, cyanLedMat, cx, 0.045, L.z1 - 0.012);
+  loungeBox(0.018, 0.025, ld - 0.3, amberLedMat, L.x0 + 0.02, 1.515, cz);
+  loungeBox(0.018, 0.025, ld - 0.3, amberLedMat, L.x1 - 0.02, 1.515, cz);
+  loungeBox(lw - 0.3, 0.025, 0.018, amberLedMat, cx, 1.515, L.z1 - 0.02);
+  loungeBox(0.018, 0.022, ld - 0.3, cyanLedMat, L.x0 + 0.02, 2.75, cz);
+  loungeBox(0.018, 0.022, ld - 0.3, cyanLedMat, L.x1 - 0.02, 2.75, cz);
+  // recessed ceiling light panels
+  for (const [px, pz] of [[cx - 1.2, cz - 1.1], [cx + 1.2, cz - 1.1], [cx - 1.2, cz + 1.1], [cx + 1.2, cz + 1.1]]) {
+    loungeBox(1.1, 0.02, 0.8, trimMat, px, h - 0.012, pz);
+    loungeBox(0.98, 0.012, 0.68, ceilPanelMat, px, h - 0.026, pz);
+  }
+  const l1 = new THREE.PointLight(0xffe6cc, 4.2, 8, 1.5); l1.position.set(cx - 0.8, h - 0.35, cz - 0.6);
+  const l2 = new THREE.PointLight(0xfff0dc, 3.8, 8, 1.5); l2.position.set(cx + 0.8, h - 0.35, cz + 1.0);
+  const l3 = new THREE.PointLight(0x9fc4ff, 1.8, 6, 1.6); l3.position.set(L.x0 + 0.5, 1.8, wz);
+  loungeGroup.add(l1, l2, l3);
+  loungeLights.push([l1, "ambient", "ceiling"], [l2, "ambient", "ceilingAlt"], [l3, "fill", "fill"]);
+
+  // Futuristic city continuation outside the lounge side window (same sky dome already surrounds the room)
+  const cityMat = new THREE.MeshStandardMaterial({ color: 0x0c1220, roughness: 0.6, metalness: 0.4, emissive: 0x1b3a5c, emissiveIntensity: 0.55 });
+  const neonA = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x38d8ff).multiplyScalar(1.5) });
+  const neonB = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb070).multiplyScalar(1.4) });
+  const towers = [[-11, 3.2, 3.0, 15], [-15, 6.6, 3.6, 18], [-10, 8.8, 2.6, 14], [-21, 1.2, 4.5, 17], [-19, 10.5, 4.0, 19], [-27, 5.0, 5.5, 21], [-13, -1.2, 3.2, 15], [-25, 13, 4.6, 20], [-9, 5.4, 2.2, 13]];
+  towers.forEach(([x, z, w, th], i) => {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, th, w), cityMat);
+    b.position.set(x, -13.5 + th / 2, z);
+    loungeGroup.add(b);
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, th * 0.8, 0.08), i % 2 ? neonA : neonB);
+    strip.position.set(x + w / 2 + 0.02, -13.5 + th / 2, z + w / 2 + 0.02);
+    loungeGroup.add(strip);
+  });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshBasicMaterial({ color: 0x070c18 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(-30, -13.5, 4);
+  loungeGroup.add(ground);
+}
+buildAttachedLounge();
+
+// Walkable union of main room + doorway + lounge, in roomRoot-local coordinates.
+function loungeContains(x, z, m) {
+  const L = LOUNGE;
+  const inMain = x >= -ROOM.halfW + m && x <= ROOM.halfW - m && z >= ROOM.zBack + m && z <= ROOM.zFront - m;
+  const inDoor = x >= L.openX0 + 0.12 && x <= L.openX1 - 0.12 && z >= ROOM.zFront - m - 0.05 && z <= L.z0 + m + 0.05;
+  const inLounge = x >= L.x0 + m && x <= L.x1 - m && z >= L.z0 - 0.02 && z <= L.z1 - m;
+  return inMain || inDoor || inLounge;
+}
+function loungeConstrain(x, z, m = 0.3) {
+  if (!state.roomWalls || loungeContains(x, z, m)) return [x, z];
+  const L = LOUNGE;
+  const rects = [
+    [-ROOM.halfW + m, ROOM.halfW - m, ROOM.zBack + m, ROOM.zFront - m],
+    [L.openX0 + 0.12, L.openX1 - 0.12, ROOM.zFront - m - 0.05, L.z0 + m + 0.05],
+    [L.x0 + m, L.x1 - m, L.z0 - 0.02, L.z1 - m],
+  ];
+  let best = [x, z], bd = Infinity;
+  for (const [ax, bx, az, bz] of rects) {
+    const cx = THREE.MathUtils.clamp(x, ax, bx), cz = THREE.MathUtils.clamp(z, az, bz);
+    const d = (cx - x) ** 2 + (cz - z) ** 2;
+    if (d < bd) { bd = d; best = [cx, cz]; }
+  }
+  return best;
+}
+
+// Teleport clamp -> union
+const _clampTargetToRoomOrig = clampTargetToRoom;
+clampTargetToRoom = function (worldPoint) {
+  if (!state.roomWalls) return worldPoint;
+  roomRoot.updateWorldMatrix(true, false);
+  const local = roomRoot.worldToLocal(worldPoint.clone());
+  const [x, z] = loungeConstrain(local.x, local.z, 0.35);
+  local.x = x; local.z = z;
+  return roomRoot.localToWorld(local);
+};
+
+function loungeClampXRUser() {
+  if (!state.inXR || !state.roomWalls) return;
+  roomRoot.updateWorldMatrix(true, false);
+  const head = getHeadPose().pos;
+  const local = roomRoot.worldToLocal(head.clone());
+  const [x, z] = loungeConstrain(local.x, local.z, 0.22);
+  if (Math.abs(x - local.x) < 1e-5 && Math.abs(z - local.z) < 1e-5) return;
+  const worldC = roomRoot.localToWorld(new THREE.Vector3(x, local.y, z));
+  roomRoot.position.x += head.x - worldC.x;
+  roomRoot.position.z += head.z - worldC.z;
+}
+
+function loungeClampDesktopCamera() {
+  if (state.inXR || !state.roomWalls || state.scalePreset === "mini") return;
+  roomRoot.updateWorldMatrix(true, false);
+  const local = roomRoot.worldToLocal(camera.position.clone());
+  const s = roomRoot.scale.x || 1;
+  const [x, z] = loungeConstrain(local.x, local.z, 0.25);
+  const y = THREE.MathUtils.clamp(local.y, 0.2 / s, ROOM.h - 0.2);
+  if (x !== local.x || z !== local.z || y !== local.y) {
+    local.x = x; local.z = z; local.y = y;
+    camera.position.copy(roomRoot.localToWorld(local));
+  }
+}
+
+// ----- Props -----
+function loungeGround(model, scale) {
+  const wrap = new THREE.Group();
+  model.scale.setScalar(scale);
+  wrap.add(model);
+  wrap.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  model.position.x -= (box.min.x + box.max.x) / 2;
+  model.position.z -= (box.min.z + box.max.z) / 2;
+  model.position.y -= box.min.y;
+  return wrap;
+}
+
+const LOUNGE_PROPS = [
+  { key: "loungeRug", file: "./assets/smart_floor_rug_mr.glb", scale: 1.35, pos: [-0.84, 0.004, 5.55], rotY: 0, grab: true },
+  { key: "loungeSofa", file: "./assets/modular_lounge_sofa_mr.glb", scale: 1.22, pos: [-0.84, 0, 6.85], rotY: Math.PI, grab: true },
+  { key: "loungeCoffeeTable", file: "./assets/scifi_coffee_table_mr.glb", scale: 0.72, pos: [-0.84, 0, 5.35], rotY: 0, grab: true },
+  { key: "loungeMinibar", file: "./assets/coffee_minibar_mr.glb", scale: 0.9, pos: [1.42, 0, 5.3], rotY: -Math.PI / 2, grab: true },
+  { key: "loungeBookshelf", file: "./assets/display_bookshelf_mr.glb", scale: 0.82, pos: [-2.72, 0, 7.45], rotY: Math.PI, grab: true },
+  { key: "loungeFloorLamp", file: "./assets/ambient_floor_lamp_mr.glb", scale: 0.86, pos: [1.35, 0, 7.15], rotY: 0, grab: true },
+  { key: "loungePlanterA", file: "./assets/cyber_floor_planter_mr.glb", scale: 0.52, pos: [-2.95, 0, 3.25], rotY: 0, grab: true },
+  { key: "loungePlanterB", file: "./assets/cyber_floor_planter_mr.glb", scale: 0.52, pos: [1.28, 0, 3.3], rotY: 0.6, grab: true },
+  { key: "securityDoorFrame", file: "./assets/security_door_frame_mr.glb", scale: LOUNGE.doorScale, pos: [LOUNGE.doorX, 0, 2.46], rotY: 0, grab: false },
+  { key: "deskKeyboardSpeakers", file: "./assets/desk_keyboard_speakers_mr.glb", scale: 0.20, pos: [-1.00, DESK_TOP, -0.88], rotY: 0, grab: true, onDesk: true },
+];
+
+async function loadLoungeProps() {
+  for (const def of LOUNGE_PROPS) {
+    try {
+      const g = await loadGLB(def.file, def.file.split("/").pop());
+      const wrap = loungeGround(g.scene, def.scale);
+      wrap.name = def.key;
+      wrap.position.set(def.pos[0], def.pos[1], def.pos[2]);
+      wrap.rotation.y = def.rotY;
+      roomRoot.add(wrap);
+      loungePropNodes[def.key] = wrap;
+      if (def.grab) registerGrabbable(def.key, wrap);
+    } catch (err) {
+      console.error("Lounge prop failed:", def.key, err);
+    }
+  }
+  // lamp glow
+  const lamp = loungePropNodes.loungeFloorLamp;
+  if (lamp) {
+    const glow = new THREE.PointLight(0xffc58a, 2.2, 4.2, 1.6);
+    const wp = new THREE.Vector3();
+    lamp.getWorldPosition(wp);
+    roomRoot.worldToLocal(wp);
+    glow.position.set(wp.x, 1.45, wp.z);
+    roomRoot.add(glow);
+    registerLighting(glow, "fill", "accent");
+  }
+  for (const [light, group, role] of loungeLights) registerLighting(light, group, role);
+  applyLighting();
+  await loadMiniBot();
+}
+
+// ----- Mini-Bot -----
+const miniBot = {
+  root: null, mixer: null, actions: {}, current: null, currentName: "",
+  auto: true, phase: "idle", timer: 0, wp: 0, dir: 1, greetToggle: false,
+  clips: [], bones: [],
+};
+const MINIBOT_WAYPOINTS = [
+  [-0.84, 4.35],
+  [-0.84, 2.95],
+  [-0.84, 1.85],
+  [-1.55, 1.05],
+  [-1.35, 0.15],
+  [-1.7, 1.2],
+  [-0.84, 1.9],
+  [-0.84, 3.1],
+];
+
+function miniBotPlay(name, fade = 0.35, loop = true) {
+  const next = miniBot.actions[name];
+  if (!next) return false;
+  next.reset();
+  next.enabled = true;
+  next.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+  next.clampWhenFinished = !loop;
+  next.play();
+  if (miniBot.current && miniBot.current !== next) miniBot.current.crossFadeTo(next, fade, false);
+  else next.fadeIn(fade);
+  miniBot.current = next;
+  miniBot.currentName = name;
+  const status = document.getElementById("minibot-status");
+  if (status) status.textContent = miniBot.auto ? "Auto · " + name : name;
+  return true;
+}
+
+async function loadMiniBot() {
+  try {
+    const g = await loadGLB("./assets/ai_minibot_mr.glb", "ai_minibot_mr.glb");
+    const model = g.scene;
+    const wrap = new THREE.Group();
+    wrap.name = "aiMiniBot";
+    wrap.add(model);
+    wrap.updateMatrixWorld(true);
+    let box = new THREE.Box3().setFromObject(model);
+    const hgt = box.max.y - box.min.y;
+    const s = hgt > 0.01 ? 0.65 / hgt : 1;
+    model.scale.multiplyScalar(s);
+    wrap.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(model);
+    model.position.y -= box.min.y;
+    model.position.x -= (box.min.x + box.max.x) / 2;
+    model.position.z -= (box.min.z + box.max.z) / 2;
+    wrap.position.set(-0.84, 0, 4.35);
+    roomRoot.add(wrap);
+    miniBot.root = wrap;
+    miniBot.mixer = new THREE.AnimationMixer(model);
+    for (const clip of g.animations) miniBot.actions[clip.name] = miniBot.mixer.clipAction(clip);
+    miniBot.clips = g.animations.map((c) => c.name);
+    model.traverse((o) => { if (o.isBone) miniBot.bones.push(o); });
+    miniBotPlay("Idle", 0.01);
+    registerGrabbable("miniBot", wrap);
+    miniBot.home = { position: wrap.position.clone(), quaternion: wrap.quaternion.clone() };
+  } catch (err) {
+    console.error("Mini-Bot failed:", err);
+  }
+}
+
+function miniBotFaceCamera() {
+  const cam = getHeadPose().pos;
+  const local = roomRoot.worldToLocal(cam.clone());
+  const dx = local.x - miniBot.root.position.x, dz = local.z - miniBot.root.position.z;
+  return Math.atan2(dx, dz);
+}
+
+function miniBotTurnToward(yaw, dt, rate = 4) {
+  let d = yaw - miniBot.root.rotation.y;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  miniBot.root.rotation.y += d * Math.min(1, rate * dt);
+}
+
+function updateMiniBot(dt) {
+  if (!miniBot.root || !miniBot.mixer) return;
+  miniBot.mixer.update(dt);
+  if (heldKeys.has("miniBot")) return;
+  if (!miniBot.auto) return;
+  const r = miniBot.root;
+  miniBot.timer -= dt;
+  if (miniBot.phase === "walk") {
+    const [tx, tz] = MINIBOT_WAYPOINTS[miniBot.wp];
+    const dx = tx - r.position.x, dz = tz - r.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.06) {
+      miniBot.wp += miniBot.dir;
+      if (miniBot.wp >= MINIBOT_WAYPOINTS.length) { miniBot.wp = MINIBOT_WAYPOINTS.length - 2; miniBot.dir = -1; }
+      if (miniBot.wp < 0) { miniBot.wp = 1; miniBot.dir = 1; }
+      // pause at ends / doorway to interact
+      const atLounge = r.position.z > 4.0;
+      const atMain = r.position.z < 0.4;
+      if (atLounge || atMain) {
+        miniBot.phase = "greet";
+        miniBot.timer = 4.2;
+        miniBot.greetToggle = !miniBot.greetToggle;
+        miniBotPlay(miniBot.greetToggle ? "Wave_One_Hand" : "Formal_Bow", 0.3);
+      }
+    } else {
+      const yaw = Math.atan2(dx, dz);
+      miniBotTurnToward(yaw, dt, 5);
+      const step = Math.min(dist, 0.38 * dt);
+      r.position.x += (dx / dist) * step;
+      r.position.z += (dz / dist) * step;
+    }
+    return;
+  }
+  if (miniBot.phase === "greet") {
+    miniBotTurnToward(miniBotFaceCamera(), dt, 3);
+    if (miniBot.timer <= 0) {
+      miniBot.phase = "walk";
+      miniBotPlay("Casual_Walk", 0.35);
+    }
+    return;
+  }
+  // idle / alert intro
+  if (miniBot.timer <= 0) {
+    if (miniBot.phase === "idle") {
+      miniBot.phase = "alert";
+      miniBot.timer = 4.0;
+      miniBotPlay("Alert", 0.4);
+    } else {
+      miniBot.phase = "walk";
+      miniBotPlay("Casual_Walk", 0.35);
+    }
+  }
+}
+
+function miniBotAction(name) {
+  if (!miniBot.root) return;
+  miniBot.auto = false;
+  miniBotPlay(name, 0.35);
+  syncMiniBotUI();
+}
+function miniBotSetAuto(on = true) {
+  miniBot.auto = !!on;
+  if (miniBot.auto) {
+    miniBot.phase = "idle";
+    miniBot.timer = 2.5;
+    miniBotPlay("Idle", 0.35);
+  }
+  syncMiniBotUI();
+}
+function syncMiniBotUI() {
+  const b = document.getElementById("btn-minibot-auto");
+  if (b) {
+    b.classList.toggle("active", miniBot.auto);
+    b.setAttribute("aria-pressed", String(miniBot.auto));
+  }
+  document.querySelectorAll("[data-minibot]").forEach((btn) => {
+    const on = !miniBot.auto && miniBot.currentName === btn.dataset.minibot;
+    btn.classList.toggle("active", on);
+  });
+  const status = document.getElementById("minibot-status");
+  if (status) status.textContent = (miniBot.auto ? "Auto · " : "") + (miniBot.currentName || "Loading");
+}
+
+function loungeCameraView(which) {
+  if (which === "lounge") {
+    // stand near the doorway looking into the lounge
+    __setView([-0.84, 1.62, 3.15], [-0.84, 0.85, 6.6]);
+  } else {
+    __setView([0, 1.56, 1.55], [0, 1.08, -1.65]);
+  }
+}
+function __setView(pos, target) {
+  camera.position.set(...pos);
+  controls.target.set(...target);
+  controls.update();
+}
+
+function bindLoungeUI() {
+  const auto = document.getElementById("btn-minibot-auto");
+  if (auto) auto.onclick = () => miniBotSetAuto(true);
+  document.querySelectorAll("[data-minibot]").forEach((btn) => {
+    btn.onclick = () => miniBotAction(btn.dataset.minibot);
+  });
+  const vl = document.getElementById("btn-visit-lounge");
+  const vm = document.getElementById("btn-visit-main");
+  if (vl) vl.onclick = () => loungeCameraView("lounge");
+  if (vm) vm.onclick = () => loungeCameraView("main");
+}
+
+// reset layout also restores mini bot home
+const _resetLayoutOrig = resetLayout;
+resetLayout = function () {
+  _resetLayoutOrig();
+  if (miniBot.root && miniBot.home) {
+    miniBot.root.position.copy(miniBot.home.position);
+    miniBot.root.quaternion.copy(miniBot.home.quaternion);
+    miniBot.wp = 0; miniBot.dir = 1;
+  }
+};
+
+window.__MINIBOT__ = miniBot;
+window.__LOUNGE__ = { nodes: loungePropNodes, LOUNGE, constrain: loungeConstrain, contains: loungeContains };
 
 initAssets().catch((err) => {
   console.error("Failed to initialize NOVA MR Room:", err);

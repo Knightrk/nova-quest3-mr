@@ -597,6 +597,14 @@
       #face-expressions .chip { padding: 8px 1px; font-size: 11px; }
     }
 
+    #mini-bot { margin: 10px 0 4px; border: 1px solid rgba(34, 230, 255, 0.25); border-radius: 10px; background: rgba(8, 18, 34, 0.48); padding: 0 10px; }
+    #mini-bot > summary { display: flex; align-items: center; gap: 7px; padding: 9px 0; cursor: pointer; list-style: none; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan); }
+    #mini-bot > summary::-webkit-details-marker { display: none; }
+    #mini-bot > summary::before { content: "▸"; font-size: 11px; }
+    #mini-bot[open] > summary::before { content: "▾"; }
+    #minibot-status { margin-left: auto; color: var(--muted); font-weight: 500; letter-spacing: 0; text-transform: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .minibot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 4px 0 10px; }
+    #mini-bot .chip { text-align: center; min-width: 0; }
     /* Holographic presentation monitor */
     #monitor-present {
       margin: 10px 0 4px; border: 1px solid rgba(34, 230, 255, 0.25);
@@ -838,6 +846,22 @@
         <input type="file" id="monitor-file" accept="image/*" hidden />
       </div>
       <div class="voice-hint" id="monitor-message" role="status" aria-live="polite"></div>
+    </details>
+
+    <details id="mini-bot">
+      <summary>MINI-BOT <span id="minibot-status">Auto · Idle</span></summary>
+      <div class="minibot-grid">
+        <button type="button" class="chip active" id="btn-minibot-auto" aria-pressed="true">Auto Patrol</button>
+        <button type="button" class="chip" data-minibot="Wave_One_Hand">Wave</button>
+        <button type="button" class="chip" data-minibot="Hip_Hop_Dance">Dance</button>
+        <button type="button" class="chip" data-minibot="happy_jump_m">Happy Jump</button>
+        <button type="button" class="chip" data-minibot="Stand_Clap_and_Sit_Down">Clap</button>
+        <button type="button" class="chip" data-minibot="Confused_Scratch">Think</button>
+        <button type="button" class="chip" data-minibot="Talk_with_Hands_Open">Talk</button>
+        <button type="button" class="chip" data-minibot="Formal_Bow">Bow</button>
+        <button type="button" class="chip" id="btn-visit-lounge">Visit Lounge</button>
+        <button type="button" class="chip" id="btn-visit-main">Main Room</button>
+      </div>
     </details>
 
     <div class="section-title">Nova Animations (<span id="anim-count">0</span>)</div>
