@@ -1662,6 +1662,39 @@ let activeAction = null;
 let droneRoot = null;
 const propNodes = {};
 
+
+function hideEgKinScalpUnderHair(root) {
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const material of mats) {
+      if (!material || material.name !== "Head" || material.userData.scalpHide) continue;
+      material.userData.scalpHide = true;
+      const prev = material.onBeforeCompile;
+      material.onBeforeCompile = (shader, renderer) => {
+        if (prev) prev(shader, renderer);
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", "#include <common>\nvarying vec3 vScalpPos;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvScalpPos = position;");
+        shader.fragmentShader = shader.fragmentShader
+          .replace("#include <common>", "#include <common>\nvarying vec3 vScalpPos;")
+          .replace("#include <clipping_planes_fragment>", [
+            "#include <clipping_planes_fragment>",
+            "float scalpEar = step(0.068, abs(vScalpPos.x)) * step(vScalpPos.y, 1.635) * step(1.50, vScalpPos.y);",
+            "float scalpFace = step(0.045, vScalpPos.z) * step(vScalpPos.y, 1.625);",
+            "float scalpNeck = step(vScalpPos.y, 1.50);",
+            "float scalpRegion = step(1.545, vScalpPos.y) * (1.0 - scalpEar) * (1.0 - scalpFace) * (1.0 - scalpNeck);",
+            "float crownFront = step(1.64, vScalpPos.y) * step(0.0, vScalpPos.z) * step(abs(vScalpPos.x), 0.07);",
+            "if (max(scalpRegion, crownFront) > 0.5) discard;",
+          ].join("\n"));
+      };
+      const prevKey = material.customProgramCacheKey ? material.customProgramCacheKey.bind(material) : null;
+      material.customProgramCacheKey = () => (prevKey ? prevKey() : "") + "|scalp-hide-v1";
+      material.needsUpdate = true;
+    }
+  });
+}
+
 function enhanceEgKinMaterials(root) {
   root.traverse((child) => {
     if (!child.isMesh) return;
@@ -1777,6 +1810,7 @@ function enhanceEgKinMaterials(root) {
       if (material && /^Hair_MK_Hime_/i.test(material.name || "")) setupEgKinHair(root, child, material);
     }
   });
+  hideEgKinScalpUnderHair(root);
 }
 
 // Smooth VRM 1.0 procedural humanoid animation + auto-blink + expressions
@@ -2139,6 +2173,9 @@ function installEgKinHairShader(material, motion) {
         "  float hairAlong = smoothstep(0.06, 1.0, uv.y);",
         "  float hairDrop = smoothstep(1.69, 1.30, position.y);",
         "  float hairWeight = hairAlong * hairAlong * mix(0.28, 1.0, hairDrop);",
+        "  float crownLift = smoothstep(1.585, 1.645, position.y);",
+        "  float crownBack = smoothstep(0.055, 0.005, position.z);",
+        "  hairWeight *= 1.0 - crownLift * crownBack;",
         "  float hairPhase = position.x * 17.0 + position.z * 9.0 + uv.y * 3.2;",
         "  vec3 hairOffset = vec3(",
         "    uHairSwayX + 0.0045 * sin(uHairTime * 1.65 + hairPhase),",
@@ -2149,7 +2186,7 @@ function installEgKinHairShader(material, motion) {
         "}"
       ].join("\n"));
   };
-  material.customProgramCacheKey = () => "egkin-hair-sway-v1";
+  material.customProgramCacheKey = () => "egkin-hair-sway-v2";
   material.needsUpdate = true;
 }
 
