@@ -541,6 +541,33 @@
       #status-pill { display: none; }
       .brand-sub { display: none; }
     }
+
+    /* Nova navigation and furniture actions */
+    #nova-actions {
+      margin: 10px 0 4px;
+      border: 1px solid rgba(34, 230, 255, 0.25);
+      border-radius: 10px;
+      background: rgba(8, 18, 34, 0.48);
+      padding: 0 10px;
+    }
+    #nova-actions > summary {
+      display: flex; align-items: center; gap: 7px;
+      padding: 9px 0; cursor: pointer; list-style: none;
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+      text-transform: uppercase; color: var(--cyan);
+    }
+    #nova-actions > summary::-webkit-details-marker { display: none; }
+    #nova-actions > summary::before { content: "▸"; font-size: 11px; }
+    #nova-actions[open] > summary::before { content: "▾"; }
+    #nova-move-status {
+      margin-left: auto; color: var(--muted); font-weight: 500;
+      letter-spacing: 0; text-transform: none;
+    }
+    #nova-actions .chip { text-align: center; padding: 9px 6px; }
+    #nova-actions .chip-grid { padding-bottom: 10px; }
+    #nova-actions .nova-move-wide { grid-column: 1 / -1; }
+    #nova-actions :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    #nova-move-hint { padding: 0 0 10px; margin: -3px 0 0; }
   </style>
   <script type="importmap">
     {
@@ -640,6 +667,18 @@
           <output id="light-distance-val" for="light-distance">1.16m</output>
         </div>
       <button type="button" class="btn" id="btn-reset-lights">Reset Lights</button>
+    </details>
+
+    <details id="nova-actions" open>
+      <summary>NOVA ACTIONS / MOVE <span id="nova-move-status" aria-live="polite">Center</span></summary>
+      <div class="chip-grid" role="group" aria-label="Nova location and furniture actions">
+        <button type="button" class="chip active" data-nova-move="center" aria-pressed="true">Center (Stand)</button>
+        <button type="button" class="chip" data-nova-move="sofa" aria-pressed="false">Sofa (Sit)</button>
+        <button type="button" class="chip" data-nova-move="chair" aria-pressed="false">Chair (Sit)</button>
+        <button type="button" class="chip" data-nova-move="bed" aria-pressed="false">Bed (Lie Down)</button>
+        <button type="button" class="chip nova-move-wide" id="btn-nova-tap-floor" aria-pressed="false">Tap Floor to Walk</button>
+      </div>
+      <div class="voice-hint" id="nova-move-hint" hidden>Tap an open floor spot to walk Nova there. Drag to rotate the camera.</div>
     </details>
 
     <div class="section-title">Nova Animations (<span id="anim-count">0</span>)</div>

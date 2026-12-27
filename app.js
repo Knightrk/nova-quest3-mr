@@ -1856,7 +1856,10 @@ const EGKIN_FINGERS = [
   { name: "Little", curl: [0.35, 0.48, 0.29], spread: -0.120 },
 ];
 
-function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt) {
+function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt, direct = false) {
+  const setArmQuaternion = direct
+    ? (v, name, q) => { const b = v.humanoid.getNormalizedBoneNode(name); if (b) b.quaternion.copy(q); }
+    : setVrmBoneQuaternion;
   const h = vrm.humanoid;
   if (!h) return;
   root.updateMatrixWorld(true);
@@ -1931,6 +1934,40 @@ function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt) {
         spread = 0.65 + 0.15 * g2;
         wristFlex = 0.025 * g1 * k;
       }
+    } else if (anim === "SitRelaxed" || anim === "SitChair") {
+      const hip = positionOf(h.getNormalizedBoneNode(side + "UpperLeg"));
+      const knee = positionOf(h.getNormalizedBoneNode(side + "LowerLeg"));
+      const lap = hip.lerp(knee, anim === "SitRelaxed" ? 0.62 : 0.55);
+      lap.y += 0.105;
+      lap.x += s * 0.025;
+      target = lap.sub(shoulder).applyQuaternion(torsoQ.clone().invert());
+      pole = V(0.65, -0.25, -0.75);
+      palm = V(0, -1, 0).applyQuaternion(torsoQ.clone().invert());
+      fingers = V(-0.08, -0.08, 1).applyQuaternion(torsoQ.clone().invert());
+      curlScale = 0.48;
+      wristFlex = 0;
+      wristSide = 0;
+    } else if (anim === "LieDown") {
+      if (side === "right") {
+        const hip = positionOf(h.getNormalizedBoneNode("hips"));
+        const chest = positionOf(h.getNormalizedBoneNode("chest"));
+        const stomach = hip.lerp(chest, 0.43);
+        const front = new THREE.Vector3(0, 0, 1).applyQuaternion(torsoQ);
+        stomach.addScaledVector(front, 0.145);
+        stomach.x -= 0.035;
+        target = stomach.sub(shoulder).applyQuaternion(torsoQ.clone().invert());
+        pole = V(1, -0.15, -0.10);
+        palm = V(0, 0, -1);
+        fingers = V(-0.65, -0.75, 0);
+      } else {
+        target = V(0.115, -0.455, 0.015);
+        pole = V(0.5, 0, -0.2);
+        palm = V(0, 0, -1);
+        fingers = V(0.03, -1, 0);
+      }
+      curlScale = 0.42;
+      wristFlex = 0;
+      wristSide = 0;
     } else if (anim === "StandClap") {
       const open = 0.5 - 0.5 * Math.cos(elapsed * 7.5);
       target = V(0.022 + open * 0.125 - Math.abs(shoulder.x), -0.145, 0.335);
@@ -2024,9 +2061,9 @@ function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt) {
     const forePalm = p0.applyAxisAngle(foreDir, twist * 0.65);
     const lowerQ = egKinHandBasis(s, foreDir, forePalm);
 
-    setVrmBoneQuaternion(vrm, side + "UpperArm", rotationOf(upper.parent).invert().multiply(upperQ), dt);
-    setVrmBoneQuaternion(vrm, side + "LowerArm", upperQ.clone().invert().multiply(lowerQ), dt);
-    setVrmBoneQuaternion(vrm, side + "Hand", lowerQ.clone().invert().multiply(handQ), dt);
+    setArmQuaternion(vrm, side + "UpperArm", rotationOf(upper.parent).invert().multiply(upperQ), dt);
+    setArmQuaternion(vrm, side + "LowerArm", upperQ.clone().invert().multiply(lowerQ), dt);
+    setArmQuaternion(vrm, side + "Hand", lowerQ.clone().invert().multiply(handQ), dt);
 
     EGKIN_FINGERS.forEach((f, i) => {
       const micro = 0.030 * Math.sin(elapsed * 1.9 - i * 0.42 + phase) +
@@ -2041,7 +2078,7 @@ function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt) {
         const curl = Math.max(0.025, THREE.MathUtils.lerp(soft, closed, fist) + micro + gesture);
         const fan = j === 0 ? f.spread * spread * (1 - fist * 0.65) : 0;
         const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -s * fan, -s * curl, "XYZ"));
-        setVrmBoneQuaternion(vrm, side + f.name + joint, q, dt);
+        setArmQuaternion(vrm, side + f.name + joint, q, dt);
       });
     });
 
@@ -2054,10 +2091,10 @@ function applyEgKinArmsAndHands(vrm, root, anim, elapsed, dt) {
     const thumbOpen = mode === "wave" ? -0.10 : mode === "talk" ? -0.035 : 0;
     const opposition = THREE.MathUtils.lerp(mode === "relaxed" ? 0.16 : 0.10, 0.48, fist) + thumbOpen;
     const thumbQ = new THREE.Quaternion().setFromAxisAngle(thumbOpposeAxis, opposition + thumbMicro);
-    setVrmBoneQuaternion(vrm, side + "ThumbMetacarpal", thumbQ, dt);
-    setVrmBoneQuaternion(vrm, side + "ThumbProximal",
+    setArmQuaternion(vrm, side + "ThumbMetacarpal", thumbQ, dt);
+    setArmQuaternion(vrm, side + "ThumbProximal",
       new THREE.Quaternion().setFromAxisAngle(thumbCurlAxis, THREE.MathUtils.lerp(0.16, 0.42, fist) + thumbMicro), dt);
-    setVrmBoneQuaternion(vrm, side + "ThumbDistal",
+    setArmQuaternion(vrm, side + "ThumbDistal",
       new THREE.Quaternion().setFromAxisAngle(thumbCurlAxis, THREE.MathUtils.lerp(0.20, 0.48, fist) + thumbMicro), dt);
   }
 }
@@ -3000,6 +3037,7 @@ function updateEgKinVrm(dt, elapsed, vrmObj = egkinVrm, rootObj = egkinRoot) {
 
   vrmObj.update(dt);
   groundEgKinBody(vrmObj, rootObj);
+  navApplyVrmPose(vrmObj, rootObj, dt, elapsed);
   updateEgKinHair(vrmObj, rootObj, anim, elapsed, dt);
 }
 
@@ -3074,6 +3112,7 @@ function disposeVrm(vrm, root) {
 }
 
 function disposeCurrentAvatars() {
+  navMeshySaved = null;
   disposeVrm(egkinVrm, egkinRoot);
   disposeVrm(egkinBikiniVrm, egkinBikiniRoot);
   if (novaMixer) {
@@ -3143,9 +3182,14 @@ function applyLoadedAvatar(target) {
   } else if (target === "bra_bikini") {
     updateEgKinVrm(0.1, clock.elapsedTime, egkinBikiniVrm, egkinBikiniRoot);
   } else if (target === "meshy_b1" && novaMixer) {
-    if (novaActions.has(state.currentAnim)) playAnimation(state.currentAnim, true);
-    else if (novaActions.has("Idle")) playAnimation("Idle", true);
+    navMeshySaved = null;
+    navInternalAnim = true;
+    try {
+      if (novaActions.has(state.currentAnim)) playAnimation(state.currentAnim, true);
+      else if (novaActions.has("Idle")) playAnimation("Idle", true);
+    } finally { navInternalAnim = false; }
   }
+  if (nav.furniture && navEnsureCalibration()) navApplyTransitionRoot();
   setHologramMode(state.hologramMode);
   sync2DHUD();
   redrawCenterScreen();
@@ -3348,6 +3392,7 @@ async function initAssets() {
     }
   }
 
+  for (const key of ["floorPad", "loungePod", "commanderChair", "bed"]) navFurniture(key);
   registerAllGrabbables();
   build2DHUD();
   applySceneMode();
@@ -3362,6 +3407,7 @@ async function initAssets() {
 // ---------- Actions & Controls ----------
 function playAnimation(name, immediate = false) {
   if (!state.animNames.includes(name) && !novaActions.has(name)) return;
+  if (navInterceptAnimation(name)) return;
   state.currentAnim = name;
   const next = novaActions.get(name);
   if (next) {
@@ -3653,6 +3699,7 @@ function sync2DHUD() {
 
   document.getElementById("btn-drone-orbit").classList.toggle("active", state.droneOrbit);
   document.getElementById("pill-anim").textContent = ANIM_LABELS[state.currentAnim] || state.currentAnim;
+  navSyncUI();
   document.getElementById("pill-mode").textContent = state.hologramMode ? "Hologram" : "Realistic";
   const rw = document.getElementById("btn-room-walls");
   if (rw) {
@@ -3724,7 +3771,7 @@ function handleXRSelect(controller) {
 // Desktop / mobile direct click on 3D floating air screens
 const pointer = new THREE.Vector2();
 renderer.domElement.addEventListener("pointerdown", (e) => {
-  if (state.inXR) return;
+  if (state.inXR || nav.tap) return;
   const rect = renderer.domElement.getBoundingClientRect();
   pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -3980,9 +4027,16 @@ function updateLightingPosition(dt, immediate = false) {
       p.distance = lightingState.distance;
     }
   }
-  const offsetX = novaRoot ? novaRoot.position.x - originalNovaPosition.x : 0;
-  const offsetY = novaRoot ? novaRoot.position.y - originalNovaPosition.y : 0;
-  const offsetZ = novaRoot ? novaRoot.position.z - originalNovaPosition.z : 0;
+  let lightPosition = novaRoot ? novaRoot.position : originalNovaPosition;
+  if (novaRoot && nav.used) {
+    const desiredLight = navLightTarget();
+    if (immediate) nav.light.copy(desiredLight);
+    else nav.light.lerp(desiredLight, 1 - Math.exp(-10 * Math.max(0, dt)));
+    lightPosition = nav.light;
+  }
+  const offsetX = novaRoot ? lightPosition.x - originalNovaPosition.x : 0;
+  const offsetY = novaRoot ? lightPosition.y - originalNovaPosition.y : 0;
+  const offsetZ = novaRoot ? lightPosition.z - originalNovaPosition.z : 0;
   novaSpot.target.position.set(originalSpotTarget.x + offsetX, originalSpotTarget.y + offsetY, originalSpotTarget.z + offsetZ);
   if (lightingHasDefaultPosition(p)) {
     novaSpot.position.set(originalSpotPosition.x + offsetX, originalSpotPosition.y + offsetY, originalSpotPosition.z + offsetZ);
@@ -4054,6 +4108,1785 @@ document.getElementById("btn-reset-lights").addEventListener("click", () => {
 lightingReady = true;
 let lightingLastFrame = 0;
 
+
+// ---------- Nova Actions / Move: runtime furniture navigation ----------
+const NAV_TARGETS = {
+  center: { key: "floorPad", label: "Center", pose: null },
+  sofa: { key: "loungePod", label: "Sofa", pose: "SitRelaxed" },
+  chair: { key: "commanderChair", label: "Chair", pose: "SitChair" },
+  bed: { key: "bed", label: "Bed", pose: "LieDown" },
+};
+const NAV_POSE_LABELS = { SitRelaxed: "Sitting (Sofa)", SitChair: "Sitting (Chair)", LieDown: "Lying Down" };
+const nav = {
+  phase: "free", request: null, furniture: null, action: "center",
+  weight: 0, path: [], pathIndex: 0, approach: null,
+  tap: false, used: false, calibration: null,
+  repath: 0, markerTime: 0, targetMatrix: null,
+  light: new THREE.Vector3(0, 0.16, -2.52),
+  poseData: null,
+};
+let navInternalAnim = false;
+const navMaps = new WeakMap();
+const navBounds = new WeakMap();
+const navBodies = new WeakMap();
+const navRay = new THREE.Raycaster();
+const NAV_UP = new THREE.Vector3(0, 1, 0);
+const navSmooth = (t) => { t = THREE.MathUtils.clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const navAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const navYaw = (q) => {
+  const f = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+  return Math.atan2(f.x, f.z);
+};
+const navQ = (yaw) => new THREE.Quaternion().setFromAxisAngle(NAV_UP, yaw);
+function navMedian(values) {
+  if (!values.length) return 0;
+  const a = values.slice().sort((x, y) => x - y);
+  return a[Math.floor(a.length / 2)];
+}
+function navMatrix(node) {
+  roomRoot.updateWorldMatrix(true, false);
+  node.updateWorldMatrix(true, false);
+  return new THREE.Matrix4().copy(roomRoot.matrixWorld).invert().multiply(node.matrixWorld);
+}
+function navToRoom(node, p) { return p.clone().applyMatrix4(navMatrix(node)); }
+function navFromRoom(node, p) { return p.clone().applyMatrix4(navMatrix(node).invert()); }
+function navNodeYaw(node, localYaw = 0) {
+  const d = new THREE.Vector3(Math.sin(localYaw), 0, Math.cos(localYaw)).transformDirection(navMatrix(node));
+  return Math.atan2(d.x, d.z);
+}
+
+function navLocalBounds(node) {
+  if (navBounds.has(node)) return navBounds.get(node);
+  node.updateWorldMatrix(true, true);
+  const inv = node.matrixWorld.clone().invert();
+  const box = new THREE.Box3();
+  node.traverse((o) => {
+    if (!o.isMesh || !o.geometry?.attributes.position) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    box.union(o.geometry.boundingBox.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld)));
+  });
+  navBounds.set(node, box);
+  return box;
+}
+
+// Rasterize the actual loaded triangles into a top-surface height map.
+// The map is stored in prop-local coordinates, so moving a prop never invalidates it.
+function navBuildMap(node, spacing = 0.025) {
+  if (navMaps.has(node)) return navMaps.get(node);
+  node.updateWorldMatrix(true, true);
+  const inv = node.matrixWorld.clone().invert();
+  const box = new THREE.Box3();
+  const parts = [];
+  node.traverse((o) => {
+    if (!o.isMesh || !o.geometry?.attributes.position) return;
+    const g = o.geometry, p = g.attributes.position;
+    const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+    const verts = new Float32Array(p.count * 3);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).applyMatrix4(m);
+      verts[i * 3] = v.x; verts[i * 3 + 1] = v.y; verts[i * 3 + 2] = v.z;
+      box.expandByPoint(v);
+    }
+    parts.push({ verts, index: g.index });
+  });
+  const size = box.getSize(new THREE.Vector3());
+  const nx = Math.max(2, Math.ceil(size.x / spacing) + 1);
+  const nz = Math.max(2, Math.ceil(size.z / spacing) + 1);
+  const dx = size.x / (nx - 1) || 1, dz = size.z / (nz - 1) || 1;
+  const heights = new Float32Array(nx * nz).fill(NaN);
+  for (const { verts: v, index } of parts) {
+    const count = index ? index.count : v.length / 3;
+    for (let t = 0; t + 2 < count; t += 3) {
+      const a = (index ? index.getX(t) : t) * 3;
+      const b = (index ? index.getX(t + 1) : t + 1) * 3;
+      const c = (index ? index.getX(t + 2) : t + 2) * 3;
+      const ax = v[a], ay = v[a + 1], az = v[a + 2];
+      const bx = v[b], by = v[b + 1], bz = v[b + 2];
+      const cx = v[c], cy = v[c + 1], cz = v[c + 2];
+      const den = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(den) < 1e-12) continue;
+      const i0 = Math.max(0, Math.ceil((Math.min(ax, bx, cx) - box.min.x) / dx - 1e-6));
+      const i1 = Math.min(nx - 1, Math.floor((Math.max(ax, bx, cx) - box.min.x) / dx + 1e-6));
+      const j0 = Math.max(0, Math.ceil((Math.min(az, bz, cz) - box.min.z) / dz - 1e-6));
+      const j1 = Math.min(nz - 1, Math.floor((Math.max(az, bz, cz) - box.min.z) / dz + 1e-6));
+      for (let j = j0; j <= j1; j++) {
+        const z = box.min.z + j * dz;
+        for (let i = i0; i <= i1; i++) {
+          const x = box.min.x + i * dx;
+          const w0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / den;
+          const w1 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / den;
+          const w2 = 1 - w0 - w1;
+          if (w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5) continue;
+          const y = w0 * ay + w1 * by + w2 * cy;
+          const k = j * nx + i;
+          if (!(heights[k] >= y)) heights[k] = y;
+        }
+      }
+    }
+  }
+  const map = { node, box, size, nx, nz, dx, dz, heights };
+  navMaps.set(node, map);
+  return map;
+}
+
+function navMapHeight(map, x, z) {
+  const fx = (x - map.box.min.x) / map.dx, fz = (z - map.box.min.z) / map.dz;
+  if (fx < -0.001 || fz < -0.001 || fx > map.nx - 1 + 0.001 || fz > map.nz - 1 + 0.001) return null;
+  const i = THREE.MathUtils.clamp(Math.floor(fx), 0, map.nx - 2);
+  const j = THREE.MathUtils.clamp(Math.floor(fz), 0, map.nz - 2);
+  const tx = THREE.MathUtils.clamp(fx - i, 0, 1), tz = THREE.MathUtils.clamp(fz - j, 0, 1);
+  const a = map.heights[j * map.nx + i], b = map.heights[j * map.nx + i + 1];
+  const c = map.heights[(j + 1) * map.nx + i], d = map.heights[(j + 1) * map.nx + i + 1];
+  if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d)) {
+    return THREE.MathUtils.lerp(THREE.MathUtils.lerp(a, b, tx), THREE.MathUtils.lerp(c, d, tx), tz);
+  }
+  const nearest = map.heights[Math.round(fz) * map.nx + Math.round(fx)];
+  return Number.isFinite(nearest) ? nearest : null;
+}
+
+function navLocal(f, u, forward, y = 0) {
+  const c = Math.cos(f.yaw), s = Math.sin(f.yaw);
+  return new THREE.Vector3(f.cx + u * c + forward * s, y, f.cz - u * s + forward * c);
+}
+function navCanonical(f, p) {
+  const c = Math.cos(f.yaw), s = Math.sin(f.yaw);
+  const x = p.x - f.cx, z = p.z - f.cz;
+  return new THREE.Vector3(x * c - z * s, p.y, x * s + z * c);
+}
+function navSurface(f, u, forward) {
+  const p = navLocal(f, u, forward);
+  return navMapHeight(f.map, p.x, p.z);
+}
+
+function navFurniture(key) {
+  const node = propNodes[key];
+  if (!node) return null;
+  const map = navBuildMap(node);
+  if (map.furniture) return map.furniture;
+  const center = map.box.getCenter(new THREE.Vector3());
+  const f = { key, node, map, cx: center.x, cz: center.z, yaw: 0 };
+  const cells = [];
+  for (let j = 0; j < map.nz; j++) for (let i = 0; i < map.nx; i++) {
+    const y = map.heights[j * map.nx + i];
+    if (Number.isFinite(y)) cells.push(new THREE.Vector3(map.box.min.x + i * map.dx, y, map.box.min.z + j * map.dz));
+  }
+
+  if (key === "floorPad") {
+    const centerHeights = cells.filter((p) => Math.hypot(p.x - center.x, p.z - center.z) < 0.18).map((p) => p.y);
+    f.top = centerHeights.length ? navMedian(centerHeights) : map.box.max.y;
+    f.radius = Math.min(map.size.x, map.size.z) * 0.5;
+    map.furniture = f;
+    return f;
+  }
+
+  if (key === "bed") {
+    // The long horizontal axis is the bed axis; the raised pillows identify its head.
+    const alongX = map.size.x > map.size.z;
+    let neg = [], pos = [];
+    for (const p of cells) {
+      const a = alongX ? (p.x - center.x) / map.size.x : (p.z - center.z) / map.size.z;
+      const b = alongX ? (p.z - center.z) / map.size.z : (p.x - center.x) / map.size.x;
+      if (Math.abs(b) > 0.4) continue;
+      if (a < -0.18) neg.push(p.y);
+      if (a > 0.18) pos.push(p.y);
+    }
+    const high = (arr) => {
+      const a = arr.slice().sort((x, y) => x - y);
+      return a.length ? a[Math.floor((a.length - 1) * 0.9)] : 0;
+    };
+    const headSign = high(neg) >= high(pos) ? -1 : 1;
+    // Forward points from the head toward the feet.
+    if (alongX) f.yaw = -headSign * Math.PI / 2;
+    else f.yaw = headSign < 0 ? 0 : Math.PI;
+  } else {
+    // Determine the backrest from the elevated portion of the loaded mesh.
+    const threshold = map.box.min.y + map.size.y * 0.72;
+    let sx = 0, sz = 0, n = 0;
+    for (const p of cells) {
+      if (p.y >= threshold) { sx += p.x - center.x; sz += p.z - center.z; n++; }
+    }
+    if (n) { sx /= n; sz /= n; }
+    if (Math.abs(sx) > Math.abs(sz)) f.yaw = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
+    else f.yaw = sz > 0 ? Math.PI : 0;
+  }
+
+  const corners = [
+    [map.box.min.x, map.box.min.z], [map.box.min.x, map.box.max.z],
+    [map.box.max.x, map.box.min.z], [map.box.max.x, map.box.max.z],
+  ].map(([x, z]) => navCanonical(f, new THREE.Vector3(x, 0, z)));
+  f.uMin = Math.min(...corners.map((p) => p.x));
+  f.uMax = Math.max(...corners.map((p) => p.x));
+  f.fMin = Math.min(...corners.map((p) => p.z));
+  f.fMax = Math.max(...corners.map((p) => p.z));
+
+  const profile = [];
+  const step = 0.025;
+  for (let z = f.fMin; z <= f.fMax + 1e-6; z += step) {
+    const hs = [];
+    for (let u = -0.12; u <= 0.121; u += 0.04) {
+      const y = navSurface(f, u, z);
+      if (y !== null) hs.push(y);
+    }
+    profile.push({ z, y: hs.length ? navMedian(hs) : null });
+  }
+  f.profile = profile;
+
+  if (key === "bed") {
+    const length = f.fMax - f.fMin;
+    const bodyHeights = cells.map((p) => navCanonical(f, p))
+      .filter((p) => p.z > f.fMin + length * 0.38 && p.z < f.fMax - length * 0.12 && Math.abs(p.x) < (f.uMax - f.uMin) * 0.32)
+      .map((p) => p.y);
+    f.mattress = navMedian(bodyHeights);
+    const pillowCells = cells.map((p) => navCanonical(f, p))
+      .filter((p) => p.z < f.fMin + length * 0.4 && p.y > f.mattress + 0.075 && Math.abs(p.x) < (f.uMax - f.uMin) * 0.43);
+    // Separate individual pillows so the head rests on a pillow rather than between two.
+    const pillows = [];
+    const columns = [];
+    for (let u = f.uMin; u <= f.uMax; u += step) {
+      const col = pillowCells.filter((p) => Math.abs(p.x - u) <= step * 0.55);
+      columns.push({ u, col });
+    }
+    let group = [];
+    const flush = () => {
+      if (group.length > 12) {
+        const us = group.map((p) => p.x), zs = group.map((p) => p.z);
+        const u = (Math.min(...us) + Math.max(...us)) / 2;
+        const z = (Math.min(...zs) + Math.max(...zs)) / 2;
+        if (Math.max(...us) - Math.min(...us) > 0.16) {
+          pillows.push({ u, z, y: navSurface(f, u, z) ?? navMedian(group.map((p) => p.y)) });
+        }
+      }
+      group = [];
+    };
+    const seen = new Set();
+    for (const c of columns) {
+      if (c.col.length >= 2) {
+        for (const p of c.col) if (!seen.has(p)) { seen.add(p); group.push(p); }
+      } else flush();
+    }
+    flush();
+    if (!pillows.length) pillows.push({ u: 0, z: f.fMin + length * 0.18, y: f.mattress });
+    f.pillows = pillows;
+  } else {
+    const length = f.fMax - f.fMin;
+    const frontSamples = profile.filter((p) => p.y !== null && p.y > map.box.min.y + 0.12 &&
+      p.z > f.fMin + length * 0.48 && p.z < f.fMax - length * 0.10).map((p) => p.y);
+    f.seat = navMedian(frontSamples);
+
+    // Find where the central seat rises into the backrest.
+    let middle = 0, best = Infinity;
+    profile.forEach((p, i) => {
+      if (p.y === null) return;
+      const d = Math.abs(p.z - (f.fMin + length * 0.55));
+      if (d < best) { best = d; middle = i; }
+    });
+    let backIndex = 0;
+    for (let i = middle; i >= 0; i--) {
+      const p = profile[i];
+      if (p.y !== null && p.y > f.seat + 0.10) { backIndex = i; break; }
+    }
+    f.back = profile[backIndex].z;
+    let frontIndex = middle;
+    for (let i = middle; i < profile.length; i++) {
+      const p = profile[i];
+      if (p.y === null || p.y < f.seat - 0.065) break;
+      frontIndex = i;
+    }
+    f.front = profile[frontIndex].z;
+
+    const rear = profile.filter((p) => p.y !== null && p.z >= f.back && p.z <= f.back + 0.16).map((p) => p.y);
+    f.rearSeat = rear.length ? Math.min(...rear) : f.seat;
+
+    // Backrest profile: forward coordinate of the backrest at each height.
+    f.backCurve = [];
+    for (let y = f.seat + 0.06; y <= Math.min(map.box.max.y - 0.03, f.seat + 0.72); y += 0.02) {
+      let found = null;
+      for (let i = 0; i < profile.length; i++) {
+        const p = profile[i];
+        if (p.z > f.front) break;
+        if (p.y !== null && p.y >= y && p.z <= (f.back + f.front) * 0.5) found = p.z;
+      }
+      if (found !== null) f.backCurve.push({ y, z: found });
+    }
+    const fit = f.backCurve.filter((p) => p.y >= f.seat + 0.14 && p.y <= f.seat + 0.50);
+    let lean = -0.12;
+    if (fit.length >= 2) {
+      const my = fit.reduce((s, p) => s + p.y, 0) / fit.length;
+      const mz = fit.reduce((s, p) => s + p.z, 0) / fit.length;
+      let num = 0, den = 0;
+      for (const p of fit) { num += (p.y - my) * (p.z - mz); den += (p.y - my) ** 2; }
+      if (den > 1e-6) lean = Math.atan(num / den);
+    }
+    f.lean = THREE.MathUtils.clamp(lean, -0.62, 0.02);
+  }
+  map.furniture = f;
+  return f;
+}
+
+function navBackAt(f, y) {
+  const c = f.backCurve;
+  if (!c?.length) return f.back;
+  if (y <= c[0].y) return c[0].z;
+  for (let i = 1; i < c.length; i++) {
+    if (y <= c[i].y) {
+      const t = (y - c[i - 1].y) / Math.max(1e-6, c[i].y - c[i - 1].y);
+      return THREE.MathUtils.lerp(c[i - 1].z, c[i].z, t);
+    }
+  }
+  return c[c.length - 1].z;
+}
+
+function navActiveVrm() {
+  if (state.avatarId === "bra_bikini") return egkinBikiniVrm;
+  if (state.avatarId === "black_outfit" || state.avatarId === "white_denim") return egkinVrm;
+  return null;
+}
+
+function navGetBody(vrm, root) {
+  if (navBodies.has(vrm)) return navBodies.get(vrm);
+  const h = vrm.humanoid;
+  const rawToName = new Map();
+  for (const name of Object.keys(h.humanBones)) {
+    const b = h.getRawBoneNode(name);
+    if (b) rawToName.set(b, name);
+  }
+  const groups = new Map();
+  root.updateWorldMatrix(true, true);
+  const inv = root.matrixWorld.clone().invert();
+  root.traverse((mesh) => {
+    if (!mesh.isSkinnedMesh || !mesh.geometry?.attributes.skinIndex) return;
+    if (/Hair|Eyebrow|Eyelash|Eyes|Mouth|Teeth/i.test(mesh.name)) return;
+    const g = mesh.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+    const stride = Math.max(1, Math.floor(g.attributes.position.count / (isMobileDevice ? 3500 : 7000)));
+    for (let i = 0; i < g.attributes.position.count; i += stride) {
+      let best = 0;
+      for (let j = 1; j < 4; j++) if (sw.getComponent(i, j) > sw.getComponent(i, best)) best = j;
+      let name = "";
+      for (let b = mesh.skeleton.bones[si.getComponent(i, best)]; b; b = b.parent) {
+        if (rawToName.has(b)) { name = rawToName.get(b); break; }
+      }
+      if (!name) continue;
+      if (/Thumb|Index|Middle|Ring|Little/.test(name)) name = name.startsWith("left") ? "leftHand" : "rightHand";
+      if (/Eye|jaw/.test(name)) name = "head";
+      const p = mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(mesh.matrixWorld).applyMatrix4(inv);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push({ mesh, i, p });
+    }
+  });
+
+  const bones = [], boneIndex = new Map(), samples = [];
+  for (const [name, candidates] of groups) {
+    const selected = new Set();
+    // Retain surface extremes in spatial slices along the body's main axes.
+    const box = new THREE.Box3();
+    for (const c of candidates) box.expandByPoint(c.p);
+    const slices = /hips|UpperLeg|spine|chest|Chest|head/.test(name) ? 5 : 2;
+    const axis = (box.max.y - box.min.y) >= (box.max.x - box.min.x) ? "y" : "x";
+    const bins = Array.from({ length: slices }, () => []);
+    for (let k = 0; k < candidates.length; k++) {
+      const t = (candidates[k].p[axis] - box.min[axis]) / Math.max(1e-6, box.max[axis] - box.min[axis]);
+      bins[Math.min(slices - 1, Math.floor(t * slices))].push(k);
+    }
+    const dirs = [];
+    for (let d = 0; d < 14; d++) {
+      const y = 1 - 2 * (d + 0.5) / 14;
+      const r = Math.sqrt(1 - y * y), a = d * 2.399963229728653;
+      dirs.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+    }
+    dirs.push(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0));
+    for (const bin of bins) {
+      for (const dir of dirs) {
+        let best = -1, value = -Infinity;
+        for (const k of bin) {
+          const v = candidates[k].p.dot(dir);
+          if (v > value) { value = v; best = k; }
+        }
+        if (best >= 0) selected.add(best);
+      }
+    }
+    for (const k of selected) {
+      const { mesh, i } = candidates[k];
+      const g = mesh.geometry, sk = mesh.skeleton;
+      const base = new THREE.Vector3().fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.bindMatrix);
+      const influences = [];
+      for (let j = 0; j < 4; j++) {
+        const w = g.attributes.skinWeight.getComponent(i, j);
+        if (!w) continue;
+        const bi = g.attributes.skinIndex.getComponent(i, j);
+        const id = sk.uuid + ":" + bi;
+        if (!boneIndex.has(id)) {
+          boneIndex.set(id, bones.length);
+          bones.push({ bone: sk.bones[bi], matrix: new THREE.Matrix4() });
+        }
+        influences.push({ index: boneIndex.get(id), w, p: base.clone().applyMatrix4(sk.boneInverses[bi]) });
+      }
+      samples.push({ name, influences });
+    }
+  }
+  const body = { bones, samples };
+  navBodies.set(vrm, body);
+  return body;
+}
+
+function navSampleBody(vrm, root) {
+  const body = navGetBody(vrm, root);
+  vrm.humanoid.update();
+  novaRoot.updateMatrixWorld(true);
+  const inv = novaRoot.matrixWorld.clone().invert();
+  for (const b of body.bones) b.matrix.multiplyMatrices(inv, b.bone.matrixWorld);
+  return body.samples.map((s) => {
+    const p = new THREE.Vector3();
+    for (const inf of s.influences) {
+      const e = body.bones[inf.index].matrix.elements, v = inf.p;
+      p.x += inf.w * (e[0] * v.x + e[4] * v.y + e[8] * v.z + e[12]);
+      p.y += inf.w * (e[1] * v.x + e[5] * v.y + e[9] * v.z + e[13]);
+      p.z += inf.w * (e[2] * v.x + e[6] * v.y + e[10] * v.z + e[14]);
+    }
+    return { name: s.name, p };
+  });
+}
+
+function navBonePos(vrm, name) {
+  const b = vrm.humanoid.getNormalizedBoneNode(name);
+  if (!b) return new THREE.Vector3();
+  novaRoot.updateMatrixWorld(true);
+  return novaRoot.worldToLocal(b.getWorldPosition(new THREE.Vector3()));
+}
+function navBoneQ(vrm, node) {
+  novaRoot.updateMatrixWorld(true);
+  return novaRoot.getWorldQuaternion(new THREE.Quaternion()).invert()
+    .multiply(node.getWorldQuaternion(new THREE.Quaternion()));
+}
+function navSetAbs(vrm, name, q) {
+  const b = vrm.humanoid.getNormalizedBoneNode(name);
+  if (!b) return;
+  const parent = navBoneQ(vrm, b.parent);
+  b.quaternion.copy(parent.invert().multiply(q));
+  b.updateMatrixWorld(true);
+}
+function navSet(vrm, name, x = 0, y = 0, z = 0) {
+  const b = vrm.humanoid.getNormalizedBoneNode(name);
+  if (b) b.quaternion.copy(egKinQ(x, y, z));
+}
+
+function navSnapshot(vrm) {
+  const h = vrm.humanoid, bones = new Map();
+  for (const name of Object.keys(h.humanBones)) {
+    const b = h.getNormalizedBoneNode(name);
+    if (b) bones.set(name, b.quaternion.clone());
+  }
+  return { bones, hips: h.getNormalizedBoneNode("hips").position.clone() };
+}
+function navRestore(vrm, snap) {
+  for (const [name, q] of snap.bones) vrm.humanoid.getNormalizedBoneNode(name)?.quaternion.copy(q);
+  vrm.humanoid.getNormalizedBoneNode("hips").position.copy(snap.hips);
+}
+
+// Build a furniture pose with the hip bone at the origin of novaRoot.
+function navPoseVrm(vrm, root, f, cal, elapsed = 0) {
+  const h = vrm.humanoid;
+  const st = getEgKinBodyState(vrm, root);
+  for (const name of Object.keys(h.humanBones)) {
+    const b = h.getNormalizedBoneNode(name);
+    if (b) b.quaternion.identity();
+  }
+  const hips = h.getNormalizedBoneNode("hips");
+  hips.position.set(0, 0, 0);
+  const lying = f.key === "bed";
+  const relaxed = f.key === "loungePod";
+  const breath = Math.sin(elapsed * (lying ? 1.35 : 1.65));
+
+  if (!lying) {
+    const lean = cal.lean;
+    navSet(vrm, "hips", lean * 0.45, 0, 0);
+    navSet(vrm, "spine", lean * 0.25, 0, 0);
+    navSet(vrm, "chest", lean * 0.30 + breath * 0.006, 0, 0);
+    navSet(vrm, "upperChest", breath * 0.006, 0, 0);
+    navSet(vrm, "neck", -lean * 0.35, 0, 0);
+    navSet(vrm, "head", -lean * 0.45 + Math.sin(elapsed * 0.7) * 0.012,
+      Math.sin(elapsed * 0.43) * 0.045, 0);
+    for (const side of ["left", "right"]) {
+      const s = side === "left" ? 1 : -1;
+      const spread = s * (relaxed ? 0.10 : 0.055);
+      const a = cal.thigh;
+      const upperDir = new THREE.Vector3(Math.sin(spread), Math.sin(a), Math.cos(a) * Math.cos(spread)).normalize();
+      const hinge = new THREE.Vector3(Math.cos(spread), 0, -Math.sin(spread));
+      const upper = egKinSegmentQ(upperDir, hinge);
+      const lowerAngle = cal.lower[side];
+      const lowerDir = new THREE.Vector3(Math.sin(spread) * 0.35, -Math.cos(lowerAngle), Math.sin(lowerAngle)).normalize();
+      const lower = egKinSegmentQ(lowerDir, hinge);
+      navSetAbs(vrm, side + "UpperLeg", upper);
+      navSetAbs(vrm, side + "LowerLeg", lower);
+      const foot = egKinQ(cal.foot[side], spread * 0.6, 0, "YXZ");
+      navSetAbs(vrm, side + "Foot", foot);
+      navSet(vrm, side + "Toes", 0, 0, 0);
+    }
+  } else {
+    navSet(vrm, "hips", -Math.PI / 2, 0, 0);
+    navSet(vrm, "spine", cal.lift * 0.20, 0, 0);
+    navSet(vrm, "chest", cal.lift * 0.30 + breath * 0.008, 0, 0);
+    navSet(vrm, "upperChest", cal.lift * 0.15 + breath * 0.006, 0, 0);
+    navSet(vrm, "neck", cal.lift * 0.35, 0, 0);
+    navSet(vrm, "head", cal.head + Math.sin(elapsed * 0.51) * 0.012,
+      Math.sin(elapsed * 0.37) * 0.055, Math.sin(elapsed * 0.31) * 0.015);
+    for (const side of ["left", "right"]) {
+      const s = side === "left" ? 1 : -1;
+      // Relaxed legs, with a very slight outward angle and soft knee flexion.
+      navSet(vrm, side + "UpperLeg", (cal.legDrop || 0) + (side === "right" ? -0.035 : 0), 0, s * 0.045);
+      navSet(vrm, side + "LowerLeg", side === "right" ? 0.045 : 0.015, 0, 0);
+      navSet(vrm, side + "Foot", 0.65, s * 0.10, 0);
+      navSet(vrm, side + "Toes", 0.04, 0, 0);
+    }
+  }
+  navSet(vrm, "leftShoulder", 0, 0, -0.035);
+  navSet(vrm, "rightShoulder", 0, 0, 0.035);
+  const gaze = lying ? 0.025 : 0.045;
+  navSet(vrm, "leftEye", Math.sin(elapsed * 0.61) * 0.018, Math.sin(elapsed * 0.47) * gaze, 0);
+  navSet(vrm, "rightEye", Math.sin(elapsed * 0.61) * 0.018, Math.sin(elapsed * 0.47) * gaze, 0);
+  novaRoot.updateMatrixWorld(true);
+  applyEgKinArmsAndHands(vrm, root, lying ? "LieDown" : relaxed ? "SitRelaxed" : "SitChair", elapsed, 1, true);
+  h.update();
+  novaRoot.updateMatrixWorld(true);
+  return st;
+}
+
+function navFloorUnder(node) {
+  const p = navToRoom(node, new THREE.Vector3());
+  return p.y;
+}
+
+function navCalibrateVrm(vrm, root, f) {
+  const saved = navSnapshot(vrm);
+  const savedPos = novaRoot.position.clone(), savedQ = novaRoot.quaternion.clone();
+  const cal = {
+    vrm, key: f.key, lean: f.lean || 0, thigh: 0,
+    lower: { left: 0, right: 0 }, foot: { left: 0, right: 0 },
+    lift: 0, head: 0, u: 0, y: 0, z: 0,
+  };
+  // Work in an unrotated root; samples below are relative to the hip bone.
+  novaRoot.quaternion.identity();
+  novaRoot.position.set(0, 0, 0);
+  novaRoot.updateMatrixWorld(true);
+
+  const st = getEgKinBodyState(vrm, root);
+  const furnitureBase = navFloorUnder(f.node);
+  const floor = -furnitureBase; // room floor expressed relative to furniture origin
+
+  if (f.key !== "bed") {
+    const sofa = f.key === "loungePod";
+    cal.lean = sofa ? -0.52 : -0.50;
+    const ankle = egKinAnkleHeight(st, "left", new THREE.Quaternion(), 0);
+
+    // Follow the measured slope of the cushion.
+    const rear = navSurface(f, 0, f.back + 0.16);
+    const front = navSurface(f, 0, f.front - 0.10);
+    const slope = rear !== null && front !== null
+      ? Math.atan2(front - rear, Math.max(0.1, f.front - 0.10 - (f.back + 0.16))) : 0;
+    cal.thigh = sofa ? -0.055 : THREE.MathUtils.clamp(slope * 0.35, 0, 0.045);
+
+    const support = (samples, z) => {
+      let required = -Infinity;
+      for (const s of samples) {
+        if (!/^(hips|leftUpperLeg|rightUpperLeg)$/.test(s.name)) continue;
+        const zz = z + s.p.z;
+        if (zz > f.front - 0.015) continue;
+        const surface = navSurface(f, cal.u + s.p.x, zz);
+        if (surface === null || surface > f.seat + 0.115) continue;
+        required = Math.max(required, surface - s.p.y);
+      }
+      return Number.isFinite(required) ? required + 0.003 : f.seat + 0.18;
+    };
+
+    const fitFeet = (forwardAngle = 0) => {
+      navPoseVrm(vrm, root, f, cal, 0);
+      for (const side of ["left", "right"]) {
+        const leg = st.legs[side];
+        const knee = navBonePos(vrm, side + "LowerLeg");
+        const drop = cal.y + knee.y - (floor + ankle);
+        const natural = drop < leg.l2
+          ? Math.acos(THREE.MathUtils.clamp(drop / leg.l2, -0.2, 1)) : 0.03;
+        cal.lower[side] = Math.max(forwardAngle, natural);
+        cal.foot[side] = 0;
+      }
+
+      // Keep the soles flat whenever the seat height permits.
+      for (const side of ["left", "right"]) {
+        const leg = st.legs[side];
+        const knee = navBonePos(vrm, side + "LowerLeg");
+        const drop = cal.y + knee.y - (floor + ankle);
+        if (drop <= leg.l2) {
+          const natural = Math.acos(THREE.MathUtils.clamp(drop / leg.l2, -0.2, 1));
+          // A forward clearance angle raises the foot; use the angle that
+          // preserves floor contact and let the position search clear the seat.
+          cal.lower[side] = natural;
+          if (forwardAngle > natural) {
+            // Extend forward only if the resulting sole can still reach the floor.
+            cal.lower[side] = forwardAngle;
+          }
+        } else {
+          cal.lower[side] = 0.03;
+        }
+        cal.foot[side] = 0;
+      }
+      navPoseVrm(vrm, root, f, cal, 0);
+      let samples = navSampleBody(vrm, root);
+      for (const side of ["left", "right"]) {
+        const feet = samples.filter((q) => q.name === side + "Foot" || q.name === side + "Toes");
+        if (!feet.length) continue;
+        const low = Math.min(...feet.map((q) => q.p.y)) + cal.y;
+        const error = low - (floor + 0.002);
+        const leg = st.legs[side];
+        if (error < -0.001) {
+          const drop = leg.l2 * Math.cos(cal.lower[side]) + error;
+          cal.lower[side] = Math.acos(THREE.MathUtils.clamp(drop / leg.l2, -0.2, 1));
+        } else if (error > 0.003) {
+          cal.foot[side] = THREE.MathUtils.clamp(error * 4.5, 0, 0.38);
+        }
+      }
+
+      navPoseVrm(vrm, root, f, cal, 0);
+      return navSampleBody(vrm, root);
+    };
+
+    // Lower the knees on higher seats so the feet can rest naturally.
+    if (sofa) {
+      let chosen = cal.thigh;
+      for (const angle of [-0.055, -0.08, -0.105, -0.13, -0.155]) {
+        cal.thigh = angle;
+        navPoseVrm(vrm, root, f, cal, 0);
+        const samples = navSampleBody(vrm, root);
+        const knee = navBonePos(vrm, "leftLowerLeg");
+        const z = f.front + 0.055 - knee.z;
+        const y = support(samples, z);
+        chosen = angle;
+        if (y + knee.y <= floor + ankle + st.legs.left.l2 + 0.012) break;
+      }
+      cal.thigh = chosen;
+    }
+
+    navPoseVrm(vrm, root, f, cal, 0);
+    let initial = navSampleBody(vrm, root);
+    const knee = navBonePos(vrm, "leftLowerLeg").add(navBonePos(vrm, "rightLowerLeg")).multiplyScalar(0.5);
+    const edgeZ = f.front - knee.z;
+
+    // Find the position at which the back meets the measured backrest.
+    let backZ = -Infinity;
+    const initialY = support(initial, edgeZ);
+    for (const s of initial) {
+      if (!/^(hips|spine|chest|upperChest)$/.test(s.name)) continue;
+      const y = initialY + s.p.y;
+      if (y < f.seat + 0.10) continue;
+      backZ = Math.max(backZ, navBackAt(f, y) - s.p.z);
+    }
+    if (!Number.isFinite(backZ)) backZ = edgeZ - 0.12;
+    backZ += 0.006;
+
+    const collisions = (samples) => {
+      let count = 0;
+      for (const s of samples) {
+        if (!/(LowerLeg|Foot|Toes)$/.test(s.name)) continue;
+        const y = cal.y + s.p.y, z = cal.z + s.p.z;
+        const surface = navSurface(f, cal.u + s.p.x, z);
+        if (surface !== null && y < surface - 0.008 && y > 0.06) count++;
+      }
+      return count;
+    };
+
+    // Prefer the rearmost position whose lower legs clear the front of the seat.
+    // Start near the front edge and allow a modest backward shift when angling
+    // the shins forward keeps both the calves and heels clear.
+    let best = null;
+    const start = Math.max(backZ, edgeZ - (sofa ? 0.10 : 0.16));
+    const end = edgeZ + 0.16;
+    for (let z = start; z <= end + 1e-6; z += 0.02) {
+      cal.z = z;
+      cal.y = support(initial, z);
+      for (const forwardAngle of [0, 0.12, 0.22]) {
+        const samples = fitFeet(forwardAngle);
+        const hits = collisions(samples);
+        let footLow = Infinity;
+        for (const s of samples) {
+          if (/(Foot|Toes)$/.test(s.name)) footLow = Math.min(footLow, cal.y + s.p.y);
+        }
+        const footError = Math.abs(footLow - floor);
+        const score = Math.max(0, hits - 2) * 0.8 + (z - backZ) * 12 + forwardAngle * 0.8 + footError * 20;
+        if (!best || score < best.score) {
+          best = {
+            score, z: cal.z, y: cal.y,
+            lower: { ...cal.lower }, foot: { ...cal.foot },
+          };
+        }
+      }
+    }
+    if (best) {
+      cal.z = best.z; cal.y = best.y;
+      cal.lower = best.lower; cal.foot = best.foot;
+    }
+
+    // Recline the torso toward the measured backrest without penetrating it.
+    const originalLean = cal.lean;
+    const limit = sofa ? -0.62 : -0.70;
+    let chosenLean = originalLean;
+    for (let lean = originalLean; lean >= limit - 1e-6; lean -= 0.025) {
+      cal.lean = lean;
+      navPoseVrm(vrm, root, f, cal, 0);
+      const samples = navSampleBody(vrm, root);
+      let gap = Infinity;
+      for (const sample of samples) {
+        if (!/^(spine|chest|upperChest|neck|head)$/.test(sample.name)) continue;
+        const y = cal.y + sample.p.y;
+        if (y < f.seat + 0.10) continue;
+        gap = Math.min(gap, cal.z + sample.p.z - navBackAt(f, y));
+      }
+      if (gap < 0.004) break;
+      chosenLean = lean;
+      if (gap < 0.018) break;
+    }
+    cal.lean = chosenLean;
+  } else {
+    // Choose the pillow on the side of the bed facing the middle of the room.
+    let pillow = f.pillows[0];
+    let best = Infinity;
+    for (const p of f.pillows) {
+      const room = navToRoom(f.node, navLocal(f, p.u, p.z, p.y));
+      const d = Math.hypot(room.x, room.z + 1.55);
+      if (d < best) { best = d; pillow = p; }
+    }
+    cal.pillow = { ...pillow };
+
+    const place = () => {
+      navPoseVrm(vrm, root, f, cal, 0);
+      const samples = navSampleBody(vrm, root);
+      const head = samples.filter((s) => s.name === "head");
+      const hb = new THREE.Box3();
+      for (const s of head) hb.expandByPoint(s.p);
+      const hc = hb.isEmpty() ? navBonePos(vrm, "head") : hb.getCenter(new THREE.Vector3());
+      cal.u = pillow.u - hc.x;
+      cal.z = pillow.z + 0.035 - hc.z;
+
+      let required = -Infinity;
+      for (const s of samples) {
+        if (!/^(hips|spine|leftUpperLeg|rightUpperLeg|leftLowerLeg|rightLowerLeg)$/.test(s.name)) continue;
+        const surface = navSurface(f, cal.u + s.p.x, cal.z + s.p.z);
+        if (surface === null) continue;
+        const d = surface - s.p.y;
+        required = Math.max(required, d);
+      }
+      cal.y = (Number.isFinite(required) ? required : f.mattress + 0.14) + 0.003;
+      return samples;
+    };
+
+    // Raise the upper body and neck until the back of the head meets the pillow.
+    let lo = 0, hi = 1.25;
+    for (let i = 0; i < 9; i++) {
+      cal.lift = (lo + hi) / 2;
+      cal.head = -cal.lift * 0.55;
+      const samples = place();
+      let headRequired = -Infinity;
+      for (const s of samples) {
+        if (!/^(head|neck|chest|upperChest|leftShoulder|rightShoulder)$/.test(s.name)) continue;
+        const surface = navSurface(f, cal.u + s.p.x, cal.z + s.p.z);
+        if (surface !== null) headRequired = Math.max(headRequired, surface - s.p.y);
+      }
+      if (headRequired > cal.y) lo = cal.lift;
+      else hi = cal.lift;
+    }
+    cal.lift = hi;
+    cal.head = -cal.lift * 0.55;
+    place();
+
+    // Lower the relaxed legs toward the mattress without sinking into it.
+    let legLo = 0, legHi = 0.24;
+    for (let i = 0; i < 8; i++) {
+      cal.legDrop = (legLo + legHi) / 2;
+      navPoseVrm(vrm, root, f, cal, 0);
+      const samples = navSampleBody(vrm, root);
+      let clear = Infinity;
+      for (const sample of samples) {
+        if (!/(UpperLeg|LowerLeg|Foot|Toes)$/.test(sample.name)) continue;
+        const surface = navSurface(f, cal.u + sample.p.x, cal.z + sample.p.z);
+        if (surface !== null) clear = Math.min(clear, cal.y + sample.p.y - surface);
+      }
+      if (clear < 0.003) legHi = cal.legDrop;
+      else legLo = cal.legDrop;
+    }
+    cal.legDrop = legLo;
+    navPoseVrm(vrm, root, f, cal, 0);
+  }
+
+  novaRoot.position.copy(savedPos);
+  novaRoot.quaternion.copy(savedQ);
+  navRestore(vrm, saved);
+  vrm.humanoid.update();
+  novaRoot.updateMatrixWorld(true);
+  return cal;
+}
+
+function navClamp(p, margin = 0.30) {
+  p.x = THREE.MathUtils.clamp(p.x, -ROOM.halfW + margin, ROOM.halfW - margin);
+  p.z = THREE.MathUtils.clamp(p.z, ROOM.zBack + margin, ROOM.zFront - margin);
+  return p;
+}
+
+function navObstacles() {
+  const list = [];
+  for (const def of PROP_DEFS) {
+    const node = propNodes[def.key];
+    if (!node || !isChainVisible(node) || def.key === "floorPad" || def.floating) continue;
+    const box = navLocalBounds(node);
+    if (box.isEmpty()) continue;
+    const m = navMatrix(node);
+    const world = box.clone().applyMatrix4(m);
+    if (world.min.y > 1.15 || world.max.y < 0.20) continue;
+    // Small objects resting on the desk are covered by the desk itself.
+    if (def.pos[1] > 0.2 && def.key !== "fireplace") continue;
+    list.push({ key: def.key, box, inv: m.clone().invert(), scale: node.scale.x || 1 });
+  }
+  return list;
+}
+
+function navBlocked(p, obstacles, radius = 0.20) {
+  if (p.x < -ROOM.halfW + 0.27 || p.x > ROOM.halfW - 0.27 ||
+      p.z < ROOM.zBack + 0.27 || p.z > ROOM.zFront - 0.27) return true;
+  const v = new THREE.Vector3();
+  for (const o of obstacles) {
+    v.set(p.x, 0, p.z).applyMatrix4(o.inv);
+    const r = radius / o.scale;
+    if (v.x > o.box.min.x - r && v.x < o.box.max.x + r &&
+        v.z > o.box.min.z - r && v.z < o.box.max.z + r) return true;
+  }
+  return false;
+}
+
+function navSegmentClear(a, b, obstacles, radius = 0.20) {
+  const d = Math.hypot(b.x - a.x, b.z - a.z);
+  const n = Math.max(1, Math.ceil(d / 0.08));
+  const p = new THREE.Vector3();
+  for (let i = 0; i <= n; i++) {
+    p.lerpVectors(a, b, i / n);
+    if (navBlocked(p, obstacles, radius)) return false;
+  }
+  return true;
+}
+
+function navNearestFree(point, obstacles, radius = 0.20, maxDistance = 3) {
+  const p = navClamp(new THREE.Vector3(point.x, 0, point.z));
+  if (!navBlocked(p, obstacles, radius)) return p;
+  for (let r = 0.10; r <= maxDistance; r += 0.10) {
+    let best = null, bestD = Infinity;
+    const count = Math.max(12, Math.ceil(r * 40));
+    for (let i = 0; i < count; i++) {
+      const a = i / count * Math.PI * 2;
+      const q = navClamp(new THREE.Vector3(p.x + Math.cos(a) * r, 0, p.z + Math.sin(a) * r));
+      if (!navBlocked(q, obstacles, radius)) {
+        const d = q.distanceTo(p);
+        if (d < bestD) { bestD = d; best = q; }
+      }
+    }
+    if (best) return best;
+  }
+  return p;
+}
+
+function navFindPath(start, goal, obstacles = navObstacles()) {
+  const a = new THREE.Vector3(start.x, 0, start.z);
+  const b = new THREE.Vector3(goal.x, 0, goal.z);
+  if (a.distanceTo(b) < 0.025) return [b];
+  if (navSegmentClear(a, b, obstacles)) return [b];
+
+  const step = 0.15;
+  const minX = -ROOM.halfW + 0.30, minZ = ROOM.zBack + 0.30;
+  const nx = Math.floor((ROOM.halfW * 2 - 0.60) / step) + 1;
+  const nz = Math.floor((ROOM.zFront - ROOM.zBack - 0.60) / step) + 1;
+  const point = (k) => new THREE.Vector3(minX + (k % nx) * step, 0, minZ + Math.floor(k / nx) * step);
+  const blocked = new Uint8Array(nx * nz);
+  for (let k = 0; k < blocked.length; k++) blocked[k] = navBlocked(point(k), obstacles) ? 1 : 0;
+
+  const nearest = (p) => {
+    let best = -1, bd = Infinity;
+    for (let k = 0; k < blocked.length; k++) {
+      if (blocked[k]) continue;
+      const q = point(k), d = q.distanceToSquared(p);
+      if (d < bd) { bd = d; best = k; }
+    }
+    return best;
+  };
+  const s = nearest(a), g = nearest(b);
+  if (s < 0 || g < 0) return [b];
+
+  const costs = new Float32Array(nx * nz).fill(Infinity);
+  const prev = new Int32Array(nx * nz).fill(-1);
+  const closed = new Uint8Array(nx * nz);
+  const heap = [];
+  const push = (k, score) => {
+    heap.push({ k, score });
+    let i = heap.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heap[p].score <= heap[i].score) break;
+      [heap[p], heap[i]] = [heap[i], heap[p]];
+      i = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let i = 0;
+      while (true) {
+        const l = i * 2 + 1, r = l + 1;
+        let m = i;
+        if (l < heap.length && heap[l].score < heap[m].score) m = l;
+        if (r < heap.length && heap[r].score < heap[m].score) m = r;
+        if (m === i) break;
+        [heap[m], heap[i]] = [heap[i], heap[m]];
+        i = m;
+      }
+    }
+    return top.k;
+  };
+  const heuristic = (k) => Math.hypot((k % nx) - (g % nx), Math.floor(k / nx) - Math.floor(g / nx));
+  costs[s] = 0;
+  push(s, heuristic(s));
+  while (heap.length) {
+    const k = pop();
+    if (closed[k]) continue;
+    if (k === g) break;
+    closed[k] = 1;
+    const x = k % nx, z = Math.floor(k / nx);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dz) continue;
+      const xx = x + dx, zz = z + dz;
+      if (xx < 0 || zz < 0 || xx >= nx || zz >= nz) continue;
+      const q = zz * nx + xx;
+      if (blocked[q] || closed[q]) continue;
+      if (dx && dz && (blocked[z * nx + xx] || blocked[zz * nx + x])) continue;
+      const c = costs[k] + Math.hypot(dx, dz);
+      if (c < costs[q]) {
+        costs[q] = c; prev[q] = k;
+        push(q, c + heuristic(q));
+      }
+    }
+  }
+  if (!Number.isFinite(costs[g])) return null;
+  const raw = [];
+  for (let k = g; k !== -1; k = prev[k]) {
+    raw.push(point(k));
+    if (k === s) break;
+  }
+  raw.reverse();
+  raw.push(b);
+  const result = [];
+  let current = a, i = 0;
+  while (i < raw.length) {
+    let j = raw.length - 1;
+    while (j > i && !navSegmentClear(current, raw[j], obstacles)) j--;
+    result.push(raw[j].clone());
+    current = raw[j];
+    i = j + 1;
+  }
+  return result;
+}
+
+function navGroundHeight(p) {
+  const pad = propNodes.floorPad;
+  if (!pad || !isChainVisible(pad)) return 0;
+  const f = navFurniture("floorPad");
+  const local = navFromRoom(pad, new THREE.Vector3(p.x, 0, p.z));
+  const r = Math.hypot(local.x - f.cx, local.z - f.cz);
+  if (r > f.radius) return 0;
+  const top = navToRoom(pad, new THREE.Vector3(local.x, f.top, local.z)).y;
+  // Preserve the established standing height on the projection pad.
+  const measured = Math.abs(top - 0.16) < 0.04 ? 0.16 : top;
+  return measured * (1 - navSmooth((r - f.radius * 0.78) / (f.radius * 0.22)));
+}
+
+function navCenter() {
+  const pad = propNodes.floorPad;
+  if (!pad) return { position: new THREE.Vector3(0, 0.16, -2.52), yaw: 0 };
+  const f = navFurniture("floorPad");
+  const p = navToRoom(pad, new THREE.Vector3(f.cx, f.top, f.cz));
+  p.y = navGroundHeight(p);
+  return { position: p, yaw: navNodeYaw(pad, 0) };
+}
+
+function navApproachCandidates(f) {
+  const candidates = [];
+  const add = (u, z, preference) => {
+    const local = navLocal(f, u, z, 0);
+    const p = navToRoom(f.node, local);
+    p.y = 0;
+    candidates.push({ local, p, preference });
+  };
+  if (f.key === "bed") {
+    const mid = (f.fMin + f.fMax) * 0.5;
+    for (const side of [-1, 1]) {
+      const edge = side < 0 ? f.uMin : f.uMax;
+      for (const dz of [0, -0.35, 0.35]) add(edge + side * 0.36, mid + dz, Math.abs(dz) * 0.5);
+    }
+    add(0, f.fMax + 0.38, 1.5);
+  } else {
+    const front = Math.max(f.front, f.fMax);
+    add(0, front + 0.34, 0);
+    add(-0.28, front + 0.34, 0.15);
+    add(0.28, front + 0.34, 0.15);
+    // The commander chair faces a nearby desk; approach from either side if needed.
+    for (const side of [-1, 1]) {
+      const edge = side < 0 ? f.uMin : f.uMax;
+      add(edge + side * 0.34, f.front - 0.05, 0.65);
+      add(edge + side * 0.34, (f.back + f.front) * 0.5, 0.85);
+      add(edge + side * 0.34, f.front + 0.25, 0.45);
+    }
+  }
+  return candidates;
+}
+
+function navChooseApproach(f) {
+  const obstacles = navObstacles();
+  const candidates = navApproachCandidates(f);
+  candidates.sort((a, b) =>
+    (a.preference + a.p.distanceTo(novaRoot.position) * 0.12) -
+    (b.preference + b.p.distanceTo(novaRoot.position) * 0.12));
+  let fallback = null;
+  for (const c of candidates) {
+    if (navBlocked(c.p, obstacles, 0.18)) continue;
+    const path = navFindPath(novaRoot.position, c.p, obstacles);
+    if (path) return { ...c, path };
+    if (!fallback) fallback = c;
+  }
+  for (const c of candidates) {
+    const p = navNearestFree(c.p, obstacles, 0.18, 1.2);
+    const path = navFindPath(novaRoot.position, p, obstacles);
+    if (path) {
+      const local = navFromRoom(f.node, p);
+      return { local, p, path };
+    }
+  }
+  const c = fallback || candidates[0];
+  return { ...c, path: [c.p.clone()] };
+}
+
+function navSetAnim(name) {
+  if (state.currentAnim === name) return;
+  navInternalAnim = true;
+  try { playAnimation(name); } finally { navInternalAnim = false; }
+}
+
+function navDisplayAnimation() {
+  if (nav.furniture && nav.weight > 0.001) {
+    const target = Object.values(NAV_TARGETS).find((t) => t.key === nav.furniture);
+    if (target) return target.pose;
+  }
+  return state.currentAnim;
+}
+
+function navSyncUI() {
+  const status = document.getElementById("nova-move-status");
+  if (!status) return;
+  let label = "Center";
+  if (nav.action === "floor") label = "Floor";
+  else if (NAV_TARGETS[nav.action]) label = NAV_TARGETS[nav.action].label;
+  if (nav.phase === "walk") label = "Walking to " + label;
+  else if (nav.phase === "turn") label = "Turning";
+  else if (nav.phase === "enter") label = nav.furniture === "bed" ? "Lying down" : "Sitting down";
+  else if (nav.phase === "exit") label = "Standing up";
+  else if (nav.phase === "free" && nav.action === "stand") label = "Standing";
+  if (status.textContent !== label) status.textContent = label;
+  document.querySelectorAll("[data-nova-move]").forEach((b) => {
+    const active = b.dataset.novaMove === nav.action;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  const tap = document.getElementById("btn-nova-tap-floor");
+  if (tap) {
+    tap.classList.toggle("active", nav.tap);
+    tap.setAttribute("aria-pressed", String(nav.tap));
+    tap.textContent = "Tap Floor to Walk" + (nav.tap ? ": ON" : "");
+  }
+  const hint = document.getElementById("nova-move-hint");
+  if (hint) hint.hidden = !nav.tap;
+  const pill = document.getElementById("pill-anim");
+  const display = navDisplayAnimation();
+  if (pill) pill.textContent = NAV_POSE_LABELS[display] || ANIM_LABELS[display] || display;
+}
+
+const navMarker = new THREE.Group();
+navMarker.name = "novaWalkTarget";
+{
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.20, 0.235, 48),
+    new THREE.MeshBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  const inner = new THREE.Mesh(
+    new THREE.CircleGeometry(0.055, 24),
+    new THREE.MeshBasicMaterial({ color: 0x22e6ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false })
+  );
+  inner.rotation.x = -Math.PI / 2;
+  navMarker.add(ring, inner);
+  navMarker.visible = false;
+  navMarker.renderOrder = 5;
+  roomRoot.add(navMarker);
+}
+
+function navShowMarker(p) {
+  navMarker.position.set(p.x, navGroundHeight(p) + 0.012, p.z);
+  navMarker.visible = true;
+  nav.markerTime = 0;
+}
+
+function navBeginExit() {
+  if (!nav.furniture) return;
+  nav.phase = "exit";
+  nav.exitWeight = Math.max(nav.weight, 0.0001);
+  nav.exitFromPos = novaRoot.position.clone();
+  nav.exitFromQ = novaRoot.quaternion.clone();
+  const exitNode = propNodes[nav.furniture];
+  nav.exitLocal = navFromRoom(exitNode, novaRoot.position);
+  nav.exitLocalYaw = navAngle(navYaw(novaRoot.quaternion) - navNodeYaw(exitNode, 0));
+  nav.exitT = 0;
+  nav.exitDuration = (nav.furniture === "bed" ? 1.15 : 0.85) * Math.max(0.35, nav.weight);
+  navSetAnim("Idle");
+}
+
+function navFinishStanding() {
+  nav.furniture = null;
+  nav.weight = 0;
+  nav.calibration = null;
+  nav.poseData = null;
+  navRestoreMeshy();
+}
+
+function navStartRequest(req) {
+  nav.request = req;
+  if (req.type === "stand") {
+    nav.phase = "free";
+    nav.action = "stand";
+    nav.path = [];
+    navSetAnim(req.anim || "Idle");
+    navSyncUI();
+    return;
+  }
+  nav.action = req.type;
+  nav.phase = "walk";
+  nav.path = [];
+  nav.pathIndex = 0;
+  nav.repath = 0;
+  navPlan();
+  navSyncUI();
+}
+
+function navPlan() {
+  const req = nav.request;
+  if (!req) return;
+  if (req.type === "center" || req.type === "floor") {
+    const dest = req.type === "center" ? navCenter().position : req.point.clone();
+    nav.destination = dest.clone();
+    nav.path = navFindPath(novaRoot.position, dest) || [dest.clone()];
+  } else {
+    const f = navFurniture(NAV_TARGETS[req.type].key);
+    const choice = navChooseApproach(f);
+    nav.destination = choice.p.clone();
+    nav.path = choice.path;
+    nav.approach = choice.local.clone();
+    nav.targetMatrix = navMatrix(f.node);
+  }
+  nav.pathIndex = 0;
+}
+
+function novaMoveTo(type, point = null) {
+  if (!novaRoot || !propNodes.floorPad || !document.getElementById("loader")?.classList.contains("hidden")) return false;
+  if (type !== "floor" && !NAV_TARGETS[type]) return false;
+  const req = { type };
+  if (type === "floor") {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.z)) return false;
+    const obstacles = navObstacles();
+    const p = navClamp(new THREE.Vector3(point.x, 0, point.z));
+    if (navBlocked(p, obstacles)) {
+      const free = navNearestFree(p, obstacles, 0.20, 0.65);
+      if (navBlocked(free, obstacles)) {
+        showXRToast("Choose an open spot on the floor", 1600);
+        return false;
+      }
+      req.point = free;
+    } else req.point = p;
+  } else if (type !== "center") {
+    const key = NAV_TARGETS[type].key;
+    const node = propNodes[key];
+    if (!node) return false;
+    if (!isChainVisible(node)) {
+      showXRToast("Show " + propLabel(key) + " before moving Nova there", 1800);
+      return false;
+    }
+  }
+  clearTimeout(talkReturnTimer);
+  nav.used = true;
+  if (type === "floor") navShowMarker(req.point);
+  else navMarker.visible = false;
+
+  if (nav.furniture) {
+    const key = NAV_TARGETS[type]?.key;
+    if (key === nav.furniture && (nav.phase === "rest" || nav.phase === "enter")) {
+      navSyncUI();
+      return true;
+    }
+    nav.request = req;
+    if (nav.phase !== "exit") navBeginExit();
+    navSyncUI();
+    return true;
+  }
+  navStartRequest(req);
+  return true;
+}
+
+// Called by every existing animation control, including voice and XR screens.
+function navInterceptAnimation(name) {
+  if (navInternalAnim) return false;
+  if (nav.furniture) {
+    nav.request = { type: "stand", anim: name };
+    if (nav.phase !== "exit") navBeginExit();
+    navSyncUI();
+    return true;
+  }
+  if (nav.phase === "walk" || nav.phase === "turn") {
+    nav.phase = "free";
+    nav.request = null;
+    nav.path = [];
+    nav.action = "stand";
+    navMarker.visible = false;
+    navSyncUI();
+  }
+  return false;
+}
+
+function navReset() {
+  const wasUsed = nav.used;
+  nav.phase = "free";
+  nav.request = null;
+  nav.path = [];
+  nav.action = "center";
+  nav.approach = null;
+  navMarker.visible = false;
+  navFinishStanding();
+  if (wasUsed) navSetAnim("Idle");
+  navSyncUI();
+}
+
+function navTurn(yaw, dt, speed = 7.5) {
+  const current = navYaw(novaRoot.quaternion);
+  const delta = navAngle(yaw - current);
+  const amount = Math.sign(delta) * Math.min(Math.abs(delta), speed * dt);
+  novaRoot.quaternion.copy(navQ(current + amount));
+  return Math.abs(delta - amount);
+}
+
+function navFurniturePoseRoot() {
+  const f = navFurniture(nav.furniture);
+  if (!f) return null;
+  const cal = nav.calibration;
+  if (!cal) return null;
+  const local = navLocal(f, cal.u, cal.z, cal.y);
+  const hip = navToRoom(f.node, local);
+  const yaw = navNodeYaw(f.node, f.yaw);
+  return { position: hip, quaternion: navQ(yaw), f };
+}
+
+function navEnsureCalibration() {
+  if (!nav.furniture) return false;
+  const f = navFurniture(nav.furniture);
+  const vrm = navActiveVrm();
+  const avatar = vrm || (state.avatarId === "meshy_b1" ? b1Root : null);
+  if (!f || !avatar) return false;
+  if (nav.calibration && nav.calibration.avatar === avatar && nav.calibration.key === f.key) return true;
+  if (vrm) {
+    nav.calibration = navCalibrateVrm(vrm, vrm.scene, f);
+  } else {
+    nav.calibration = navCalibrateMeshy(f);
+  }
+  nav.calibration.avatar = avatar;
+  return true;
+}
+
+function navApplyTransitionRoot() {
+  if (!navEnsureCalibration()) return;
+  const target = navFurniturePoseRoot();
+  if (!target) return;
+  const f = target.f;
+  const approach = navToRoom(f.node, nav.approach || navLocal(f, 0, f.fMax + 0.35));
+  approach.y = navGroundHeight(approach);
+  const w = navSmooth(nav.weight);
+  const approachYaw = navNodeYaw(f.node, f.yaw);
+
+  // The furniture pose stores its hips at novaRoot's origin. Offset the
+  // standing endpoint so blending the hip position remains natural.
+  if (nav.phase === "exit") {
+    const t = navSmooth(nav.exitT);
+    // Follow furniture if it moves while Nova is standing up.
+    const start = nav.exitLocal
+      ? navToRoom(f.node, nav.exitLocal)
+      : nav.exitFromPos.clone();
+    novaRoot.position.lerpVectors(start, approach, t);
+    const startQ = navQ(navNodeYaw(f.node, nav.exitLocalYaw ?? f.yaw));
+    novaRoot.quaternion.slerpQuaternions(startQ, navQ(approachYaw), t);
+  } else {
+    novaRoot.position.lerpVectors(approach, target.position, w);
+    const startQ = navQ(nav.enterLocalYaw === undefined ? approachYaw : navNodeYaw(f.node, nav.enterLocalYaw));
+    novaRoot.quaternion.slerpQuaternions(startQ, target.quaternion, w);
+  }
+  if (f.key === "bed") {
+    // Lift gently while moving across the side rail, then settle onto the mattress.
+    const arc = nav.phase === "exit" ? Math.sin(Math.PI * navSmooth(nav.exitT)) : Math.sin(Math.PI * w);
+    novaRoot.position.y += arc * 0.12;
+  }
+}
+
+function navArrive() {
+  const req = nav.request;
+  if (!req) { nav.phase = "free"; return; }
+  nav.phase = "turn";
+  navSetAnim("Idle");
+  if (req.type === "center") nav.finalYaw = navCenter().yaw;
+  else if (req.type === "floor") nav.finalYaw = navYaw(novaRoot.quaternion);
+  else {
+    const f = navFurniture(NAV_TARGETS[req.type].key);
+    nav.finalYaw = navNodeYaw(f.node, f.yaw);
+  }
+}
+
+function updateNovaNavigation(dt) {
+  if (!novaRoot) return;
+  if (navMarker.visible) {
+    nav.markerTime += dt;
+    const pulse = 1 + Math.sin(nav.markerTime * 5) * 0.06;
+    navMarker.scale.setScalar(pulse);
+  }
+  if (avatarSwitching) return;
+
+  if (isHeld("nova")) {
+    // Let the existing XR grab control Nova directly.
+    if (nav.furniture || nav.phase !== "free") {
+      const p = novaRoot.position.clone();
+      const wasFurniture = !!nav.furniture;
+      navFinishStanding();
+      nav.phase = "free";
+      nav.request = null;
+      nav.path = [];
+      nav.action = "stand";
+      navMarker.visible = false;
+      if (wasFurniture) p.y = navGroundHeight(p);
+      novaRoot.position.copy(p);
+      navSetAnim("Idle");
+      navSyncUI();
+    }
+    return;
+  }
+
+  if (nav.phase === "walk") {
+    const req = nav.request;
+    if (req && NAV_TARGETS[req.type] && req.type !== "center") {
+      const node = propNodes[NAV_TARGETS[req.type].key];
+      const m = navMatrix(node);
+      nav.repath -= dt;
+      if (nav.targetMatrix && m.elements.some((v, i) => Math.abs(v - nav.targetMatrix.elements[i]) > 0.002) && nav.repath <= 0) {
+        navPlan();
+        nav.repath = 0.25;
+      }
+    } else if (req?.type === "center") {
+      const c = navCenter().position;
+      if (nav.destination && Math.hypot(c.x - nav.destination.x, c.z - nav.destination.z) > 0.03) navPlan();
+    }
+
+    let remaining = dt;
+    let moved = false;
+    while (remaining > 1e-6 && nav.pathIndex < nav.path.length) {
+      const target = nav.path[nav.pathIndex];
+      const dx = target.x - novaRoot.position.x, dz = target.z - novaRoot.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.018) {
+        novaRoot.position.x = target.x;
+        novaRoot.position.z = target.z;
+        nav.pathIndex++;
+        continue;
+      }
+      const yaw = Math.atan2(dx, dz);
+      const diff = navTurn(yaw, remaining);
+      if (diff > 0.65) {
+        navSetAnim("Walk");
+        break;
+      }
+      const last = nav.pathIndex === nav.path.length - 1;
+      const speed = 0.95 * (last ? THREE.MathUtils.clamp(dist / 0.30, 0.35, 1) : 1);
+      const travel = Math.min(dist, speed * remaining);
+      novaRoot.position.x += dx / dist * travel;
+      novaRoot.position.z += dz / dist * travel;
+      navClamp(novaRoot.position, 0.20);
+      moved = true;
+      remaining -= travel / speed;
+      if (travel >= dist - 1e-6) nav.pathIndex++;
+      else break;
+    }
+    const ground = navGroundHeight(novaRoot.position);
+    novaRoot.position.y += (ground - novaRoot.position.y) * (1 - Math.exp(-14 * dt));
+    if (moved) navSetAnim("Walk");
+    if (nav.pathIndex >= nav.path.length) navArrive();
+  } else if (nav.phase === "turn") {
+    const req = nav.request;
+    if (req && NAV_TARGETS[req.type] && req.type !== "center") {
+      const f = navFurniture(NAV_TARGETS[req.type].key);
+      nav.finalYaw = navNodeYaw(f.node, f.yaw);
+    }
+    const diff = navTurn(nav.finalYaw || 0, dt, 6.5);
+    const ground = navGroundHeight(novaRoot.position);
+    novaRoot.position.y += (ground - novaRoot.position.y) * (1 - Math.exp(-14 * dt));
+    if (diff < 0.015) {
+      novaRoot.position.y = ground;
+      if (req && (req.type === "sofa" || req.type === "chair" || req.type === "bed")) {
+        nav.furniture = NAV_TARGETS[req.type].key;
+        const f = navFurniture(nav.furniture);
+        nav.approach = navFromRoom(f.node, novaRoot.position);
+        nav.enterLocalYaw = navAngle(navYaw(novaRoot.quaternion) - navNodeYaw(f.node, 0));
+        nav.calibration = null;
+        nav.weight = 0;
+        nav.phase = "enter";
+        nav.enterDuration = f.key === "bed" ? 1.35 : 1.0;
+        navEnsureCalibration();
+      } else {
+        nav.phase = "free";
+        navSetAnim("Idle");
+        navMarker.visible = false;
+      }
+    }
+  } else if (nav.phase === "enter") {
+    nav.weight = Math.min(1, nav.weight + dt / nav.enterDuration);
+    navApplyTransitionRoot();
+    if (nav.weight >= 1) nav.phase = "rest";
+  } else if (nav.phase === "rest") {
+    navApplyTransitionRoot();
+  } else if (nav.phase === "exit") {
+    nav.exitT = Math.min(1, nav.exitT + dt / nav.exitDuration);
+    nav.weight = nav.exitWeight * (1 - nav.exitT);
+    navApplyTransitionRoot();
+    if (nav.exitT >= 1) {
+      const f = navFurniture(nav.furniture);
+      const p = navToRoom(f.node, nav.approach);
+      p.y = navGroundHeight(p);
+      novaRoot.position.copy(p);
+      novaRoot.quaternion.copy(navQ(navNodeYaw(f.node, f.yaw)));
+      navFinishStanding();
+      nav.phase = "free";
+      const req = nav.request;
+      if (req) navStartRequest(req);
+      else navSetAnim("Idle");
+    }
+  } else if (nav.used && nav.phase === "free") {
+    // Remain grounded if the user previously moved Nova.
+    const ground = navGroundHeight(novaRoot.position);
+    if (Math.abs(ground - novaRoot.position.y) > 0.0001) {
+      novaRoot.position.y += (ground - novaRoot.position.y) * (1 - Math.exp(-14 * dt));
+    }
+  }
+  navSyncUI();
+}
+
+let navMeshySaved = null;
+
+function navRestoreMeshy() {
+  if (!navMeshySaved) return;
+  for (const item of navMeshySaved) {
+    item.node.position.copy(item.position);
+    item.node.quaternion.copy(item.quaternion);
+  }
+  navMeshySaved = null;
+}
+
+function navMeshyBone(name) {
+  return b1Root ? b1Root.getObjectByName(name) : null;
+}
+function navMeshyPos(node) {
+  novaRoot.updateMatrixWorld(true);
+  return novaRoot.worldToLocal(node.getWorldPosition(new THREE.Vector3()));
+}
+function navMeshyAim(name, childName, direction, weight) {
+  const bone = navMeshyBone(name), child = navMeshyBone(childName);
+  if (!bone || !child) return;
+  const a = navMeshyPos(bone), b = navMeshyPos(child);
+  const current = b.sub(a);
+  if (current.lengthSq() < 1e-10) return;
+  current.normalize();
+  const delta = new THREE.Quaternion().setFromUnitVectors(current, direction.clone().normalize());
+  const rootQ = novaRoot.getWorldQuaternion(new THREE.Quaternion());
+  const worldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+  const desiredWorld = rootQ.clone().multiply(delta).multiply(rootQ.clone().invert()).multiply(worldQ);
+  const parentQ = bone.parent.getWorldQuaternion(new THREE.Quaternion());
+  const desired = parentQ.invert().multiply(desiredWorld);
+  bone.quaternion.slerp(desired, weight);
+  novaRoot.updateMatrixWorld(true);
+}
+
+function navCalibrateMeshy(f) {
+  const hips = navMeshyBone("Hips");
+  const cal = { key: f.key, u: 0, y: 0, z: 0, meshy: true, lean: f.lean || 0 };
+  const savedPos = novaRoot.position.clone(), savedQ = novaRoot.quaternion.clone();
+  novaRoot.position.set(0, 0, 0);
+  novaRoot.quaternion.identity();
+  novaRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(b1Root);
+  const height = THREE.MathUtils.clamp(box.max.y - box.min.y, 1.0, 2.3);
+  const scale = height / 1.72;
+  cal.scale = scale;
+  if (f.key === "bed") {
+    let pillow = f.pillows[0], best = Infinity;
+    for (const p of f.pillows) {
+      const r = navToRoom(f.node, navLocal(f, p.u, p.z, p.y));
+      const d = Math.hypot(r.x, r.z + 1.55);
+      if (d < best) { best = d; pillow = p; }
+    }
+    cal.u = pillow.u;
+    cal.z = pillow.z + 0.59 * scale;
+    cal.y = f.mattress + 0.16 * scale;
+  } else {
+    const upper = navMeshyBone("LeftUpLeg"), lower = navMeshyBone("LeftLeg");
+    const length = upper && lower ? navMeshyPos(upper).distanceTo(navMeshyPos(lower)) : 0.42 * scale;
+    cal.z = f.front + 0.035 - length;
+    cal.y = f.seat + 0.17 * scale;
+  }
+  cal.hasHips = !!hips;
+  novaRoot.position.copy(savedPos);
+  novaRoot.quaternion.copy(savedQ);
+  novaRoot.updateMatrixWorld(true);
+  return cal;
+}
+
+function navMeshyOrient(name, upChild, leftName, rightName, upDir, leftDir, weight) {
+  const bone = navMeshyBone(name);
+  const child = navMeshyBone(upChild);
+  const left = navMeshyBone(leftName), right = navMeshyBone(rightName);
+  if (!bone || !child || !left || !right) return;
+  const basis = (up, across) => {
+    const y = up.clone().normalize();
+    const x = across.clone().addScaledVector(y, -across.dot(y)).normalize();
+    const z = new THREE.Vector3().crossVectors(x, y).normalize();
+    return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  };
+  const current = basis(
+    navMeshyPos(child).sub(navMeshyPos(bone)),
+    navMeshyPos(left).sub(navMeshyPos(right))
+  );
+  const desired = basis(upDir, leftDir);
+  const delta = desired.multiply(current.invert());
+  const rootQ = novaRoot.getWorldQuaternion(new THREE.Quaternion());
+  const worldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+  const desiredWorld = rootQ.clone().multiply(delta).multiply(rootQ.clone().invert()).multiply(worldQ);
+  const parentQ = bone.parent.getWorldQuaternion(new THREE.Quaternion());
+  bone.quaternion.slerp(parentQ.invert().multiply(desiredWorld), weight);
+  novaRoot.updateMatrixWorld(true);
+}
+
+function navApplyMeshyPose() {
+  if (!b1Root || !nav.furniture || nav.weight <= 0 || !navEnsureCalibration()) return;
+  const f = navFurniture(nav.furniture), cal = nav.calibration;
+  const w = navSmooth(nav.weight);
+  const hips = navMeshyBone("Hips");
+  if (!hips) return;
+  navRestoreMeshy();
+  const names = ["Hips", "Spine02", "Spine01", "Spine", "neck", "Head",
+    "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot",
+    "LeftArm", "LeftForeArm", "RightArm", "RightForeArm"];
+  navMeshySaved = names.map(navMeshyBone).filter(Boolean).map((node) => ({
+    node, position: node.position.clone(), quaternion: node.quaternion.clone(),
+  }));
+  novaRoot.updateMatrixWorld(true);
+  const lying = f.key === "bed";
+  const lean = lying ? -Math.PI / 2 + 0.24 : cal.lean;
+
+  // Align both the torso axis and the left/right axis to avoid twisting.
+  const upDir = new THREE.Vector3(0, Math.cos(lean), Math.sin(lean));
+  navMeshyOrient("Hips", "neck", "LeftUpLeg", "RightUpLeg", upDir, new THREE.Vector3(1, 0, 0), w);
+  navMeshyOrient("Spine02", "neck", "LeftArm", "RightArm", upDir, new THREE.Vector3(1, 0, 0), w);
+  navMeshyOrient("Spine", "neck", "LeftArm", "RightArm", upDir, new THREE.Vector3(1, 0, 0), w);
+  const head = navMeshyBone("Head"), headEnd = navMeshyBone("head_end"), headFront = navMeshyBone("headfront");
+  if (head && headEnd && headFront) {
+    const hp = navMeshyPos(head);
+    const hu = navMeshyPos(headEnd).sub(hp).normalize();
+    const hf = navMeshyPos(headFront).sub(hp).normalize();
+    const hl = new THREE.Vector3().crossVectors(hu, hf).normalize();
+    const front = new THREE.Vector3(0, -Math.sin(lean), Math.cos(lean));
+    const desiredLeft = new THREE.Vector3().crossVectors(upDir, front).normalize();
+    // Use a temporary local frame to align the head with the torso.
+    const make = (u, l) => {
+      const y = u.clone().normalize();
+      const x = l.clone().addScaledVector(y, -l.dot(y)).normalize();
+      const z = new THREE.Vector3().crossVectors(x, y).normalize();
+      return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    };
+    const delta = make(upDir, desiredLeft).multiply(make(hu, hl).invert());
+    const rq = novaRoot.getWorldQuaternion(new THREE.Quaternion());
+    const wq = head.getWorldQuaternion(new THREE.Quaternion());
+    const target = rq.clone().multiply(delta).multiply(rq.clone().invert()).multiply(wq);
+    const pq = head.parent.getWorldQuaternion(new THREE.Quaternion());
+    head.quaternion.slerp(pq.invert().multiply(target), w);
+    novaRoot.updateMatrixWorld(true);
+  }
+  for (const side of ["Left", "Right"]) {
+    const s = side === "Left" ? 1 : -1;
+    if (lying) {
+      navMeshyAim(side + "UpLeg", side + "Leg", new THREE.Vector3(s * 0.045, 0, 1), w);
+      navMeshyAim(side + "Leg", side + "Foot", new THREE.Vector3(s * 0.025, -0.015, 1), w);
+      navMeshyAim(side + "Arm", side + "ForeArm", new THREE.Vector3(s * 0.18, -0.04, 1), w);
+      navMeshyAim(side + "ForeArm", side + "Hand", new THREE.Vector3(s * 0.05, 0.02, 1), w);
+    } else {
+      navMeshyAim(side + "UpLeg", side + "Leg", new THREE.Vector3(s * 0.08, 0.04, 1), w);
+      navMeshyAim(side + "Leg", side + "Foot", new THREE.Vector3(0, -1, 0.18), w);
+      navMeshyAim(side + "Arm", side + "ForeArm", new THREE.Vector3(s * 0.16, -0.85, 0.35), w);
+      navMeshyAim(side + "ForeArm", side + "Hand", new THREE.Vector3(-s * 0.12, -0.25, 1), w);
+    }
+  }
+  const current = navMeshyPos(hips);
+  const desired = current.clone().lerp(new THREE.Vector3(0, 0, 0), w);
+  const world = novaRoot.localToWorld(desired);
+  hips.position.copy(hips.parent.worldToLocal(world));
+  novaRoot.updateMatrixWorld(true);
+}
+
+function navApplyVrmPose(vrm, root, dt, elapsed) {
+  if (!nav.furniture || nav.weight <= 0 || vrm !== navActiveVrm()) return;
+  if (!navEnsureCalibration()) return;
+  const f = navFurniture(nav.furniture);
+  const base = navSnapshot(vrm);
+  navPoseVrm(vrm, root, f, nav.calibration, elapsed);
+  const w = navSmooth(nav.weight);
+  if (w < 1) {
+    const h = vrm.humanoid;
+    for (const [name, q] of base.bones) {
+      const b = h.getNormalizedBoneNode(name);
+      b.quaternion.copy(q.clone().slerp(b.quaternion, w));
+    }
+    const hips = h.getNormalizedBoneNode("hips");
+    hips.position.lerpVectors(base.hips, hips.position, w);
+  }
+  vrm.humanoid.update();
+  root.updateMatrixWorld(true);
+}
+
+function navFloorFromRay(ray) {
+  roomRoot.updateMatrixWorld(true);
+  const inv = roomRoot.matrixWorld.clone().invert();
+  const origin = ray.origin.clone().applyMatrix4(inv);
+  const end = ray.origin.clone().add(ray.direction).applyMatrix4(inv);
+  const dir = end.sub(origin).normalize();
+  if (dir.y >= -1e-5) return null;
+  const t = -origin.y / dir.y;
+  if (t < 0) return null;
+  return origin.addScaledVector(dir, t);
+}
+
+function navTapRay(ray) {
+  if (!nav.tap || !novaRoot) return false;
+  const p = navFloorFromRay(ray);
+  if (!p) return false;
+
+  // Ignore taps on walls, furniture, screens, or Nova herself.
+  const worldPoint = roomRoot.localToWorld(p.clone());
+  const distance = ray.origin.distanceTo(worldPoint);
+  navRay.ray.copy(ray);
+  navRay.near = 0;
+  navRay.far = distance + 0.02;
+  const blockers = [];
+  for (const def of PROP_DEFS) {
+    const node = propNodes[def.key];
+    if (node && def.key !== "floorPad" && isChainVisible(node)) blockers.push(node);
+  }
+  if (novaRoot.visible) blockers.push(novaRoot);
+  blockers.push(...interactiveScreens);
+  const hits = navRay.intersectObjects(blockers, true).filter((h) => isChainVisible(h.object));
+  if (hits.length && hits[0].distance < distance - 0.035) {
+    navRay.far = Infinity;
+    return false;
+  }
+  if (virtualRoomGroup.visible) {
+    const wallHits = navRay.intersectObjects(virtualRoomGroup.children, true);
+    for (const h of wallHits) {
+      if (!isChainVisible(h.object) || h.distance >= distance - 0.04) continue;
+      const local = roomRoot.worldToLocal(h.point.clone());
+      if (local.y > 0.08) {
+        navRay.far = Infinity;
+        return false;
+      }
+    }
+  }
+  navRay.far = Infinity;
+  return novaMoveTo("floor", navClamp(p));
+}
+
+function navSetTap(on) {
+  nav.tap = !!on;
+  navSyncUI();
+}
+
+{
+  const pointers = new Map();
+  let tapStart = null;
+  const canvas = renderer.domElement;
+  canvas.addEventListener("pointerdown", (e) => {
+    pointers.set(e.pointerId, true);
+    if (!nav.tap || state.inXR || pointers.size > 1 || (e.pointerType === "mouse" && e.button !== 0)) {
+      tapStart = null;
+      return;
+    }
+    tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now(), moved: false };
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (tapStart && e.pointerId === tapStart.id &&
+        Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) > 9) tapStart.moved = true;
+  });
+  window.addEventListener("pointerup", (e) => {
+    pointers.delete(e.pointerId);
+    const start = tapStart;
+    tapStart = null;
+    if (!start || !nav.tap || state.inXR || start.id !== e.pointerId || start.moved) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 9 || performance.now() - start.time > 900) return;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(ndc, camera);
+    navTapRay(rc.ray);
+  });
+  window.addEventListener("pointercancel", (e) => {
+    pointers.delete(e.pointerId);
+    tapStart = null;
+  });
+  window.addEventListener("blur", () => { pointers.clear(); tapStart = null; });
+
+  document.querySelectorAll("[data-nova-move]").forEach((button) => {
+    button.addEventListener("click", () => novaMoveTo(button.dataset.novaMove));
+  });
+  document.getElementById("btn-nova-tap-floor")?.addEventListener("click", () => navSetTap(!nav.tap));
+}
+
+function navLightTarget() {
+  if (!novaRoot) return nav.light;
+  const target = novaRoot.position.clone();
+  if (nav.furniture && nav.weight > 0) {
+    // novaRoot is at the hips while resting; aim the light at the upper body.
+    const f = navFurniture(nav.furniture);
+    const w = navSmooth(nav.weight);
+    const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(novaRoot.quaternion);
+    const body = novaRoot.position.clone();
+    if (f.key === "bed") {
+      body.addScaledVector(forward, -0.25);
+      body.y -= 0.65;
+    } else {
+      body.y -= 0.55;
+    }
+    target.lerp(body, w);
+  }
+  return target;
+}
+
 // ---------- Animation Loop ----------
 const clock = new THREE.Clock();
 let frameCount = 0;
@@ -4064,9 +5897,15 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   const elapsed = clock.elapsedTime;
 
+  updateNovaNavigation(dt);
+  navRestoreMeshy();
+
   if (state.avatarId === "black_outfit" || state.avatarId === "white_denim") updateEgKinVrm(dt, elapsed, egkinVrm, egkinRoot);
   else if (state.avatarId === "bra_bikini") updateEgKinVrm(dt, elapsed, egkinBikiniVrm, egkinBikiniRoot);
-  else if (novaMixer) novaMixer.update(dt);
+  else if (novaMixer) {
+    novaMixer.update(dt);
+    navApplyMeshyPose();
+  }
 
   // Scroll hologram scanlines
   if (state.hologramMode) {
@@ -4480,7 +6319,10 @@ function handleVoiceCommand(raw) {
 
 function scheduleIdleReturn(ms = 6000) {
   clearTimeout(talkReturnTimer);
-  talkReturnTimer = setTimeout(() => { if (novaActions.has("Idle")) playAnimation("Idle"); }, ms);
+  talkReturnTimer = setTimeout(() => {
+    if (nav.furniture || nav.phase !== "free") return;
+    if (novaActions.has("Idle")) playAnimation("Idle");
+  }, ms);
 }
 
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -4827,6 +6669,7 @@ function releaseProp(key) {
 }
 
 function resetLayout() {
+  navReset();
   grabs.clear();
   heldKeys.clear();
   for (const key of Object.keys(propInitialTransforms)) {
@@ -5247,6 +7090,8 @@ window.__NOVA_MR__ = {
   },
   state,
   playAnimation,
+  novaMoveTo,
+  navSetTap,
   setHologramMode,
   setSceneMode,
   setScalePreset,
