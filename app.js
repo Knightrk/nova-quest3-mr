@@ -1837,6 +1837,98 @@ function enhanceEgKinMaterials(root) {
   hideEgKinScalpUnderHair(root);
 }
 
+// ---------- Nova eye colour (iris-only tint on the EG Kin eye materials) ----------
+// The Daz eye texture has a pale grey-blue iris, and the material colour (0xc8c6c4) plus the
+// glossy clearcoat / environment reflection washed it out further. Each eye mesh carries two
+// UV islands (eyeball + cornea shell) that both map onto the same iris disc in the texture, so
+// the iris is recoloured by UV distance from the iris centre; the sclera, lashes and skin stay untouched.
+const EYE_COLOR_KEY = "nova-mr-eye-color";
+const EYE_COLORS = {
+  brown: { label: "Warm Brown", color: new THREE.Color(0x6b4226), gain: 1.55 },
+  blue: { label: "Light Blue", color: new THREE.Color(0x4f8fd6), gain: 1.45 },
+  green: { label: "Emerald Green", color: new THREE.Color(0x3f9a5c), gain: 1.5 },
+  original: { label: "Original", color: new THREE.Color(0xffffff), gain: 1.0 },
+};
+let eyeColorChoice = "brown";
+try {
+  const savedEye = localStorage.getItem(EYE_COLOR_KEY);
+  if (savedEye && EYE_COLORS[savedEye]) eyeColorChoice = savedEye;
+} catch (err) { /* Storage may be unavailable. */ }
+const eyeTintMaterials = new Set();
+
+function setupEyeTintMaterial(m) {
+  if (!m || eyeTintMaterials.has(m)) return;
+  const lower = (m.name || "").trim().toLowerCase();
+  if (!(lower.startsWith("eye ") || lower.startsWith("eye_"))) return;
+  eyeTintMaterials.add(m);
+  // "Eye Left" samples the right half of the shared eye texture, "Eye Right" the left half.
+  const cx = lower.includes("left") ? 0.75 : 0.25;
+  const u = {
+    uIrisTint: { value: new THREE.Color(1, 1, 1) },
+    uIrisMix: { value: 0 },
+    uIrisGain: { value: 1 },
+    uIrisCenter: { value: new THREE.Vector2(cx, 0.25) },
+  };
+  m.userData.eyeTint = u;
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, u);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform vec3 uIrisTint;\nuniform float uIrisMix;\nuniform float uIrisGain;\nuniform vec2 uIrisCenter;")
+      .replace("#include <map_fragment>", [
+        "#include <map_fragment>",
+        "#ifdef USE_MAP",
+        "{",
+        "  float irisD = distance(vMapUv, uIrisCenter);",
+        "  float irisMask = 1.0 - smoothstep(0.066, 0.079, irisD);",
+        "  float irisLum = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));",
+        "  float pupilKeep = smoothstep(0.012, 0.045, irisLum);",
+        "  vec3 irisTinted = uIrisTint * clamp(irisLum * uIrisGain, 0.0, 1.0);",
+        "  diffuseColor.rgb = mix(diffuseColor.rgb, irisTinted, irisMask * pupilKeep * uIrisMix);",
+        "}",
+        "#endif",
+      ].join("\n"));
+  };
+  const prevKey = m.customProgramCacheKey ? m.customProgramCacheKey.bind(m) : null;
+  m.customProgramCacheKey = () => (prevKey ? prevKey() : "") + "|iris-tint-v1";
+  m.needsUpdate = true;
+}
+
+function applyEyeColor(choice = eyeColorChoice) {
+  if (!EYE_COLORS[choice]) choice = "brown";
+  eyeColorChoice = choice;
+  for (const root of [typeof egkinRoot !== "undefined" ? egkinRoot : null, typeof egkinBikiniRoot !== "undefined" ? egkinBikiniRoot : null]) {
+    if (!root) continue;
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const ms = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of ms) setupEyeTintMaterial(m);
+    });
+  }
+  const def = EYE_COLORS[choice];
+  for (const m of eyeTintMaterials) {
+    const u = m.userData.eyeTint;
+    if (!u) continue;
+    u.uIrisTint.value.copy(def.color);
+    u.uIrisGain.value = def.gain;
+    u.uIrisMix.value = choice === "original" ? 0 : 1;
+  }
+  const sel = document.getElementById("nova-eye-color-select");
+  if (sel && sel.value !== choice) sel.value = choice;
+}
+
+function bindEyeColorUI() {
+  const sel = document.getElementById("nova-eye-color-select");
+  if (sel) {
+    sel.value = eyeColorChoice;
+    sel.addEventListener("change", () => {
+      applyEyeColor(sel.value);
+      try { localStorage.setItem(EYE_COLOR_KEY, eyeColorChoice); } catch (err) { /* Storage may be unavailable. */ }
+    });
+  }
+  applyEyeColor(eyeColorChoice);
+}
+
+
 // Smooth VRM 1.0 procedural humanoid animation + auto-blink + expressions
 const vrmAnimState = {
   blinkTimer: 2.2,
@@ -3563,6 +3655,7 @@ async function loadAvatarFamily(family) {
   const vrm = gltf.userData.vrm;
   const root = vrm ? vrm.scene : gltf.scene;
   enhanceEgKinMaterials(root);
+  applyEyeColor();
   root.visible = true;
   novaRoot.add(root);
   if (family === "bikini") {
@@ -3699,6 +3792,7 @@ async function initAssets() {
   egkinVrm = egkinGltf.userData.vrm;
   egkinRoot = egkinVrm ? egkinVrm.scene : egkinGltf.scene;
   enhanceEgKinMaterials(egkinRoot);
+  bindEyeColorUI();
   novaRoot.add(egkinRoot);
 
   state.animNames = [...ALL_ANIM_KEYS];
@@ -4524,6 +4618,7 @@ const NAV_TARGETS = {
   chair: { key: "commanderChair", label: "Chair", pose: "SitChair" },
   bed: { key: "bed", label: "Bed", pose: "LieDown" },
   bedSit: { key: "bed", label: "Bed", pose: "BedSit" },
+  loungeSofa: { key: "loungeSofa", label: "Lounge Sofa", pose: "SitRelaxed" },
 };
 const NAV_POSE_LABELS = { SitRelaxed: "Sitting (Sofa)", SitChair: "Sitting (Chair)", LieDown: "Lying Down", BedSit: "Sitting (Bed)" };
 const nav = {
@@ -5003,7 +5098,7 @@ function navPoseVrm(vrm, root, f, cal, elapsed = 0) {
   const hips = h.getNormalizedBoneNode("hips");
   hips.position.set(0, 0, 0);
   const lying = f.key === "bed";
-  const relaxed = f.key === "loungePod";
+  const relaxed = f.key === "loungePod" || f.key === "loungeSofa";
   const breath = Math.sin(elapsed * (lying ? 1.35 : 1.65));
 
   if (!lying) {
@@ -5083,7 +5178,7 @@ function navCalibrateVrm(vrm, root, f) {
   const floor = -furnitureBase; // room floor expressed relative to furniture origin
 
   if (f.key !== "bed") {
-    const sofa = f.key === "loungePod";
+    const sofa = f.key === "loungePod" || f.key === "loungeSofa";
     cal.lean = sofa ? -0.52 : -0.50;
     const ankle = egKinAnkleHeight(st, "left", new THREE.Quaternion(), 0);
 
@@ -5253,6 +5348,26 @@ function navCalibrateVrm(vrm, root, f) {
       if (gap < 0.018) break;
     }
     cal.lean = chosenLean;
+
+    if (f.key === "loungeSofa") {
+      // The Lounge sofa has a low plinth (~0.10 m) jutting out in front of the seat cushions.
+      // With near-vertical shins the feet land on that plinth and sink into it, so swing the
+      // shins forward until the heels clear the plinth front, keeping the soles on the floor.
+      const plinthTop = 0.10;
+      let plinthFront = null;
+      for (let z = f.front; z <= f.fMax + 0.4; z += 0.02) {
+        const y = navSurface(f, 0, z);
+        if (y !== null && y > plinthTop - 0.04 && y < f.seat - 0.15) plinthFront = z;
+      }
+      if (plinthFront !== null) {
+        // ~0.55 rad puts the heels just past the plinth front with flat soles at floor/plinth-edge
+        // height (measured: 0 penetration, no floating). Larger angles lift the feet off the floor.
+        const angle = 0.55;
+        cal.lower.left = angle; cal.lower.right = angle;
+        cal.foot.left = 0; cal.foot.right = 0;
+        navPoseVrm(vrm, root, f, cal, 0);
+      }
+    }
   } else {
     // Choose the pillow on the side of the bed facing the middle of the room.
     let pillow = f.pillows[0];
@@ -5718,6 +5833,80 @@ function navStartRequest(req) {
   navSyncUI();
 }
 
+// Lounge sofa: the coffee table sits right in front of it, so the generic front approach
+// (front + 0.34) lands on the table and the side fallback is across an armrest. Stand in the
+// narrow gap between the coffee table and the sofa front instead, and route there through the
+// doorway and around the coffee table (the 0.20 m grid can disconnect across the main room).
+function loungeSofaPlanApproach(f) {
+  const obstacles = navObstacles();
+  const front = Math.max(f.front, f.fMax);
+  let best = null;
+  for (const dist of [0.30, 0.27, 0.33, 0.24, 0.36, 0.22]) {
+    for (const u of [0, -0.18, 0.18, -0.32, 0.32]) {
+      const local = navLocal(f, u, front + dist, 0);
+      const p = navToRoom(f.node, local);
+      p.y = 0;
+      if (navBlocked(p, obstacles, 0.17)) continue;
+      best = { local, p };
+      break;
+    }
+    if (best) break;
+  }
+  if (!best) {
+    const local = navLocal(f, 0, front + 0.28, 0);
+    const p = navToRoom(f.node, local);
+    p.y = 0;
+    best = { local, p: navNearestFree(p, obstacles, 0.17, 0.6) };
+    best.local = navFromRoom(f.node, best.p);
+  }
+  const goal = best.p;
+  const start = novaRoot.position.clone();
+  start.y = 0;
+  const path = [];
+  const push = (q) => {
+    const v = new THREE.Vector3(q.x, 0, q.z);
+    if (!path.length || path[path.length - 1].distanceTo(v) > 0.03) path.push(v);
+  };
+  const seg = (a, b, r = 0.15) => {
+    const part = navFindPath(a, b, obstacles, r);
+    if (part && part.length) { for (const q of part) push(q); return true; }
+    return false;
+  };
+  const sSide = loungeSideOf(start.z);
+  if (sSide === "main") {
+    const wMain = new THREE.Vector3(LOUNGE_DOOR_CX, 0, ROOM.zFront - 0.55);
+    const wLounge = new THREE.Vector3(LOUNGE_DOOR_CX, 0, LOUNGE.z0 + 0.55);
+    if (!seg(start, wMain)) push(wMain);
+    push(wLounge);
+    start.copy(wLounge);
+  }
+  // Around the coffee table: try direct, otherwise pass beside it on the side closer to Nova.
+  if (!navSegmentClear(start, goal, obstacles, 0.17)) {
+    const table = loungePropNodes.loungeCoffeeTable;
+    let routed = false;
+    if (table) {
+      const tb = navLocalBounds(table).clone().applyMatrix4(navMatrix(table));
+      const sides = [tb.min.x - 0.36, tb.max.x + 0.36].sort((a, b) => Math.abs(a - start.x) - Math.abs(b - start.x));
+      const zc = (tb.min.z + tb.max.z) * 0.5;
+      for (const sx of sides) {
+        const a = new THREE.Vector3(sx, 0, Math.min(start.z, tb.min.z - 0.25));
+        const b = new THREE.Vector3(sx, 0, Math.max(goal.z, tb.max.z + 0.05));
+        if (navBlocked(a, obstacles, 0.17) || navBlocked(b, obstacles, 0.17)) continue;
+        if (!navSegmentClear(a, b, obstacles, 0.17)) continue;
+        if (!seg(start, a)) push(a);
+        push(b);
+        if (navSegmentClear(b, goal, obstacles, 0.17)) { routed = true; break; }
+      }
+      if (!routed) routed = seg(start, goal);
+    }
+    if (!routed) push(goal);
+  }
+  push(goal);
+  nav.approach = best.local.clone();
+  nav.destination = goal.clone();
+  nav.path = path.length ? path : [goal.clone()];
+}
+
 function navPlan() {
   const req = nav.request;
   if (!req) return;
@@ -5732,6 +5921,7 @@ function navPlan() {
     nav.path = choice.path;
     nav.approach = choice.local.clone();
     nav.targetMatrix = navMatrix(f.node);
+    if (f.key === "loungeSofa") loungeSofaPlanApproach(f);
     if (f.key === "bed") {
       // Walk to the standing spot beside the mattress edge used for the edge sit.
       bedSeq.side = bedChooseSide(f, choice.local);
@@ -6021,7 +6211,7 @@ function updateNovaNavigation(dt) {
       if (req && bedIsType(req.type)) {
         nav.furniture = "bed";
         bedBegin(navFurniture("bed"));
-      } else if (req && (req.type === "sofa" || req.type === "chair")) {
+      } else if (req && (req.type === "sofa" || req.type === "chair" || req.type === "loungeSofa")) {
         nav.furniture = NAV_TARGETS[req.type].key;
         const f = navFurniture(nav.furniture);
         nav.approach = navFromRoom(f.node, novaRoot.position);
@@ -10064,6 +10254,140 @@ function buildAttachedLounge() {
 }
 buildAttachedLounge();
 
+// ---------- ROM-34: L3 sci-fi city skyline GLBs + final 4 Meshy props ----------
+const l3Skyline = { group: new THREE.Group(), loaded: [], boxes: {} };
+l3Skyline.group.name = "l3Skyline";
+outsideCity.add(l3Skyline.group);
+
+function l3BoostMaterials(root, emissiveIntensity) {
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (m.map && !m.emissiveMap) {
+        m.emissiveMap = m.map;
+        m.emissive = new THREE.Color(0xffffff);
+      }
+      m.emissiveIntensity = emissiveIntensity;
+      if ("envMapIntensity" in m) m.envMapIntensity = 0.6;
+      m.needsUpdate = true;
+    }
+  });
+}
+
+// Wrap a Y-up model so the wrap origin is the footprint centre at the model base.
+function l3WrapModel(scene, scale, name) {
+  const wrap = new THREE.Group();
+  wrap.name = name;
+  scene.scale.setScalar(scale);
+  wrap.add(scene);
+  wrap.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(scene);
+  const c = box.getCenter(new THREE.Vector3());
+  scene.position.x -= c.x;
+  scene.position.z -= c.z;
+  scene.position.y -= box.min.y;
+  wrap.updateMatrixWorld(true);
+  return wrap;
+}
+
+const L3_CITY_FLOOR = -13.5;
+const L3_SKYLINE_DEFS = [
+  // Outside the Main Room panoramic window (back wall z = -5.6): sweeping Doha city block in the middle distance,
+  // with the Glass Citadel rising behind it.
+  { key: "cityDohaSkyline", file: "./assets/city_doha_skyline.glb", scale: 42, x: -1.0, z: -66, baseY: L3_CITY_FLOOR, rotY: 0 },
+  { key: "cityGlassCitadel", file: "./assets/city_glass_citadel.glb", scale: 1.0, x: 17, z: -50, baseY: L3_CITY_FLOOR, rotY: -0.35 },
+  // Outside the Lounge left side window (x = -3.55, z 4.05..6.35): Lytherion Spire + Neon Helipad Tower.
+  { key: "cityLytherionSpire", file: "./assets/city_lytherion_spire.glb", scale: 0.26, x: -46, z: 2.2, baseY: -7.2, rotY: 0.5 },
+  { key: "cityNeonHelipad", file: "./assets/city_neon_helipad.glb", scale: 0.42, x: -58, z: 14.5, baseY: -10.5, rotY: -0.4 },
+];
+
+async function loadL3Skyline() {
+  // Old procedural lounge-side box towers are replaced by the real 3D models.
+  for (const c of loungeGroup.children) {
+    if (c.isMesh && c.position.x < LOUNGE.x0 - 1) c.visible = false;
+  }
+  // Replace the procedural box towers / neon strips / skybridges / billboards with the L3 models (keep sky, stars, ground, mist).
+  for (const c of outsideCity.children) {
+    if (c === l3Skyline.group) continue;
+    if (c.isInstancedMesh || (c.isMesh && c.position.z < ROOM.zBack - 1 && c.position.z > -60 && !(c.geometry?.type === "PlaneGeometry" && c.rotation.x !== 0))) c.visible = false;
+  }
+  for (const def of L3_SKYLINE_DEFS) {
+    try {
+      const g = await loadGLB(def.file, def.file.split("/").pop());
+      l3BoostMaterials(g.scene, 0.55);
+      g.scene.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+      const wrap = l3WrapModel(g.scene, def.scale, def.key);
+      wrap.rotation.y = def.rotY;
+      wrap.position.set(def.x, def.baseY, def.z);
+      l3Skyline.group.add(wrap);
+      l3Skyline.loaded.push(def.key);
+      wrap.updateMatrixWorld(true);
+      const b = new THREE.Box3().setFromObject(wrap);
+      l3Skyline.boxes[def.key] = [b.min.toArray(), b.max.toArray()].flat().map((v) => +v.toFixed(2));
+    } catch (err) {
+      console.error("L3 skyline model failed:", def.key, err);
+    }
+  }
+  // Dedicated exterior skyline lighting so the baked facades read crisp against the night sky.
+  const skyFill = new THREE.DirectionalLight(0xbcd4ff, 1.1);
+  skyFill.position.set(10, 30, 10);
+  skyFill.target.position.set(-20, -10, -40);
+  l3Skyline.group.add(skyFill, skyFill.target);
+  const skyFill2 = new THREE.DirectionalLight(0xffd9b0, 0.6);
+  skyFill2.position.set(-30, 20, 30);
+  skyFill2.target.position.set(-40, -5, 5);
+  l3Skyline.group.add(skyFill2, skyFill2.target);
+}
+
+const FINAL_MESHY_PROPS = [
+  // ONYX Core Floating Ring: Lounge showcase corner by the left window, clear of the doorway path.
+  { key: "onyxCoreRing", file: "./assets/01_onyx_core_floating_ring_mr.glb", targetW: 0.78, pos: [-2.92, 0, 5.0], rotY: 0.35, obstacle: true },
+  // Mini-Bot Charging Dock: Lounge right wall between the planter and the minibar.
+  { key: "minibotChargingDock", file: "./assets/02_minibot_charging_dock_mr.glb", targetW: 0.72, pos: [1.42, 0, 4.12], rotY: -Math.PI / 2, obstacle: true },
+  // Triple-Screen Command Console: seated on the Lounge minibar counter top.
+  { key: "tripleScreenConsole", file: "./assets/03_triple_screen_command_console_mr.glb", targetW: 0.66, pos: [1.44, 0, 5.3], rotY: -Math.PI / 2, onTopOf: "loungeMinibar" },
+  // Cyberpunk Neon Wall Display: Lounge back wall above the sofa, facing into the Lounge.
+  { key: "neonWallDisplay", file: "./assets/04_cyberpunk_neon_wall_display_mr.glb", targetH: 0.86, pos: [-0.84, 1.12, LOUNGE.z1], rotY: Math.PI, wall: true },
+];
+
+async function loadFinalMeshyProps() {
+  for (const def of FINAL_MESHY_PROPS) {
+    try {
+      const g = await loadGLB(def.file, def.file.split("/").pop());
+      l3BoostMaterials(g.scene, 0.25);
+      g.scene.updateMatrixWorld(true);
+      const raw = new THREE.Box3().setFromObject(g.scene);
+      const size = raw.getSize(new THREE.Vector3());
+      const scale = def.targetH ? def.targetH / size.y : def.targetW / Math.max(size.x, size.z);
+      const wrap = l3WrapModel(g.scene, scale, def.key);
+      wrap.rotation.y = def.rotY;
+      let y = def.pos[1];
+      if (def.onTopOf && loungePropNodes[def.onTopOf]) y = loungeCounterTopY(loungePropNodes[def.onTopOf]);
+      wrap.position.set(def.pos[0], y, def.pos[2]);
+      if (def.wall) {
+        // Flush mount: the back face touches the Lounge back wall plane.
+        wrap.updateMatrixWorld(true);
+        const wb = new THREE.Box3().setFromObject(wrap);
+        wrap.position.z += (LOUNGE.z1 - 0.004) - wb.max.z;
+      }
+      roomRoot.add(wrap);
+      loungePropNodes[def.key] = wrap;
+      registerGrabbable(def.key, wrap);
+      if (def.obstacle) LOUNGE_NAV_OBSTACLES.push(def.key);
+    } catch (err) {
+      console.error("Final Meshy prop failed:", def.key, err);
+    }
+  }
+}
+
+// Counter-top height of the minibar: highest upward-facing surface that covers a good part of the footprint.
+function loungeCounterTopY(node) {
+  node.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(node);
+  return box.max.y;
+}
+
 
 // ---------- Lounge navigation helpers (Nova + user camera share the doorway) ----------
 const LOUNGE_DOOR_CX = (LOUNGE.openX0 + LOUNGE.openX1) / 2; // -0.84, security door frame opening centre
@@ -10242,6 +10566,7 @@ async function loadLoungeProps() {
       wrap.rotation.y = def.rotY;
       roomRoot.add(wrap);
       loungePropNodes[def.key] = wrap;
+      if (def.key === "loungeSofa") propNodes.loungeSofa = wrap; // lets the sofa-sit navigation use the Lounge sofa
       if (def.grab) registerGrabbable(def.key, wrap);
     } catch (err) {
       console.error("Lounge prop failed:", def.key, err);
@@ -10260,6 +10585,8 @@ async function loadLoungeProps() {
   }
   for (const [light, group, role] of loungeLights) registerLighting(light, group, role);
   applyLighting();
+  await loadFinalMeshyProps();
+  await loadL3Skyline();
   await loadMiniBot();
 }
 
@@ -10548,31 +10875,10 @@ function loungeUpdateUserSide() {
     loungeUser.side = "main";
     roomSwitchSyncUI("main");
   }
-  if (loungeUser.side === "lounge" && inLounge) {
-    // Keep the orbit pivot inside the lounge so orbit / pan / zoom behave naturally there.
-    const targetInLounge = tgtL.z > LOUNGE.z0 + 0.1 && tgtL.z < LOUNGE.z1 && tgtL.x > LOUNGE.x0 && tgtL.x < LOUNGE.x1;
-    if (!targetInLounge) {
-      // Place the pivot ahead of the camera, deeper inside the lounge.
-      const dir = new THREE.Vector3(tgtL.x - camL.x, 0, tgtL.z - camL.z);
-      let tx, tz;
-      if (dir.z > 0.3) {
-        const k = Math.min(3.0, Math.max(1.6, dir.length())) / Math.max(1e-4, dir.length());
-        tx = camL.x + dir.x * k; tz = camL.z + dir.z * k;
-      } else {
-        tx = camL.x; tz = camL.z + 2.4;
-      }
-      tx = THREE.MathUtils.clamp(tx, LOUNGE.x0 + 0.4, LOUNGE.x1 - 0.4);
-      tz = THREE.MathUtils.clamp(tz, Math.max(LOUNGE.z0 + 0.6, camL.z + 0.8), LOUNGE.z1 - 0.4);
-      controls.target.copy(roomCamWorld(tx, Math.min(tgtL.y, 1.2), tz));
-    } else if (loungeUser.lastCam && loungeUser.lastTarget) {
-      // Pan / walk: if the camera moved and the target did not follow (e.g. dolly), keep pivot nearby.
-      const d = Math.hypot(camL.x - tgtL.x, camL.z - tgtL.z);
-      if (d > 6.5) {
-        const k = 4.0 / d;
-        controls.target.copy(roomCamWorld(camL.x + (tgtL.x - camL.x) * k, tgtL.y, camL.z + (tgtL.z - camL.z) * k));
-      }
-    }
-  }
+  // Inside the lounge the orbit pivot is left entirely to OrbitControls, exactly like the
+  // main room. Rewriting controls.target every frame (pivot re-placement / distance pull)
+  // fought the damping inertia and made lounge orbit / pan / zoom feel jerky and snap.
+  // Only the camera position is softly clamped to the room walls (loungeClampDesktopCamera).
   loungeUser.lastCam = roomCamLocal(camera.position);
   loungeUser.lastTarget = roomCamLocal(controls.target);
 }
